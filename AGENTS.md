@@ -3,7 +3,7 @@
 ## Project
 
 - This is an independent Rust port of Mise integration for OpenIDEA (`winlans.mise`).
-- Current line: `0.3.0`; OpenIDEA Plugin API `1.26`; CLI/SDK `v0.1.63`; runtime target `wasm32-wasip2`; Rust edition 2024, minimum Rust 1.98.
+- Current line: `0.3.1`; OpenIDEA Plugin API `1.26`; CLI/SDK `v0.1.63`; runtime target `wasm32-wasip2`; Rust edition 2024, minimum Rust 1.98.
 - User-facing behavior is in `README.md`; release operations in `docs/releasing.md`; `CHANGELOG.md` is historical and intentionally brief.
 
 ## Architecture
