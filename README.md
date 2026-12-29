@@ -2,10 +2,10 @@
 
 Mise integration for OpenIDEA. The plugin provides a project task center,
 installed-tool and environment inspection, dynamic run configurations, Mise TOML
-navigation and a `mise exec` run target.
+navigation and debugging for supported Mise tasks.
 
-The port is implemented against OpenIDEA Plugin API 1.10 and runs as a sandboxed
-`wasm32-wasip2` component.
+The plugin targets OpenIDEA Plugin API 1.26 (OpenIDEA v0.1.63) and runs as a
+sandboxed `wasm32-wasip2` component.
 
 ## Features
 
@@ -39,9 +39,6 @@ The port is implemented against OpenIDEA Plugin API 1.10 and runs as a sandboxed
   Node.js, Python and .NET commands, plus supported File Tasks, can attach the
   native OpenIDEA debugger. Per-task debugger overrides cover wrappers that
   cannot be inferred safely.
-- Keep the optional `mise.exec` Run Target disabled by default so task labels
-  stay compact; its pre-launch validation rejects untrusted or out-of-project
-  working directories.
 
 Environment variables whose names look sensitive are masked by default. A
 revealed value remains in the current tool-window session and is never written
@@ -58,17 +55,16 @@ to plugin storage.
 - `events` invalidates that cache when Mise files change and reacts to plugin
   settings changes.
 - Optional `process:mise` runs the locally installed `mise` executable for
-  refresh, tasks, generated run configurations, and the Mise Run Target. If
+  refresh, tasks and generated run configurations. If
   this high-risk capability is denied, TOML editing features still work and the
   tool window reports that refresh is unavailable.
+- Optional `build.read` and `project.structure` let the plugin list JDKs and
+  supply a root module JDK in trusted projects.
+- Optional `project.write` is used only by the explicit legacy target
+  migration command. Normal Run, Debug and refresh work without it.
 
-The `mise.exec` Run Target can be enabled in the plugin settings when other run
-configurations should be wrapped with `mise exec --`. It is opt-in because
-selecting it as OpenIDEA's project-wide default appends a target label to every
-run configuration. OpenIDEA Plugin API 1.10 supports Run and Test through this
-target, but still rejects Debug on plugin-provided targets.
+## Generated run configurations
 
-Generated Mise task configurations are separate from that optional Run Target.
 On API 1.9+ hosts they are exposed as Launch Configurations; hosts and
 integrations using the legacy Run Configuration export still receive the same
 task names, commands, and working directories. They can use Debug from the
@@ -93,13 +89,61 @@ When Mise reports an untrusted configuration, the tool window shows explicit
 **Trust** and **Cancel** actions. Trust invokes `mise --yes trust` in the active
 context, then refreshes the view.
 
+## Debug a Mise task from the IDE toolbar
+
+Select the generated task in the Run/Debug selector and choose **Local
+machine**. Click **Run** for the ordinary `mise run dev`, or **Debug** for
+the same task with temporary debugger options. The Mise tool window's
+Run action always starts a normal run. No second task is required.
+
+```toml
+[tasks.dev]
+run = "java -jar target/app.jar"
+```
+
+For inline tasks at the project root, leave **Task debugger
+overrides** on **auto**. The toolbar prepares the following launches.
+
+| Task command | Debug behavior |
+| --- | --- |
+| `java -jar target/app.jar` or `java -cp target/classes demo.Application` | Mise uses a temporary Bash shell to add JDWP directly to the Java invocation on a dynamic loopback port. Requires Bash and /dev/fd on Unix. |
+| `run = ["mvn package", "java -jar target/app.jar"]` | Build normally and attach only to the final application. |
+| `mvn spring-boot:run` or `./mvnw spring-boot:run` | Forward `-Dspring-boot.run.jvmArguments` to suspend the application JVM. |
+| `./gradlew bootRun` or `gradle :app:run` | Forward `--debug-jvm` to the final Gradle task. Its debug port must be available (usually 5005). |
+
+Maven and Gradle tasks must forward trailing arguments and print the JDWP
+listening line. Keep the listener on loopback. Automatic injection skips
+other compound scripts, custom shells, explicit task usage specifications and existing debug
+flags. Java commands with a fixed JDWP listener can use child attachment
+instead. For other wrappers, enable JDWP on the application JVM and set
+**Task debugger overrides** to `java` with **Command contains** set to the
+main class. This selects the process without adding flags. OpenIDEA waits
+up to 60 seconds for a matching child. A short-lived process can exit first.
+
+## Use the Mise JDK for the root module
+
+Grant `process:mise`, `build.read` and `project.structure` in a trusted
+project. Enable **Use the Mise JDK for the root module** in the plugin
+settings and run **Mise: Refresh Project**. Successful tool-window refreshes
+and saved Mise configuration changes also trigger synchronization.
+
+The plugin matches the project root's `JAVA_HOME` (or the active installed
+Java tool's path) against OpenIDEA's detected JDKs. It supplies the matching
+SDK to module `.` in memory. Explicit user module settings take priority.
+Turning off the option or removing the JDK selection clears the contribution.
+If the JDK is missing from OpenIDEA's list, make it discoverable and refresh.
+
+This leaves the project default JDK, other modules and `.openidea/settings.toml`
+untouched. API 1.26 exposes no setters for Maven home or the Maven user settings
+file. For Maven builds that need the Mise environment, use a Mise task.
+
 ## Development
 
 Requirements:
 
 - Rust 1.98.1 with `wasm32-wasip2`
 - `mise`
-- the `openidea-plugin` CLI from OpenIDEA v0.1.47
+- the `openidea-plugin` CLI pinned to v0.1.63 for reproducible builds
 
 Common commands:
 
@@ -129,6 +173,33 @@ validation, unsigned local packaging, and signed release packaging workflows.
 If Mise blocks the file on first use, review it and run `mise trust mise.toml`
 before invoking these tasks.
 
+## Migrating from the Mise Run Target
+
+The plugin no longer registers the `mise.exec` wrapper. Generated tasks keep
+their existing IDs and run `mise run <task>` directly on **Local machine**.
+For a non-Mise command that needs the Mise environment, define a Mise task
+for it and select the generated configuration.
+
+If a configuration still shows `@ plugin-target:12:winlans.misemise.exec`
+or reports “plugin run target is no longer available”:
+
+1. Save outstanding edits. Run **Mise: Migrate Legacy Targets to Local Machine**
+   from the command palette in the affected project. Grant `project.write`
+   for this operation. Refresh detects old selections without writing files.
+2. Reopen the project. Review any changes to shared project files. You can
+   revoke `project.write` afterwards. Running the migration again is safe.
+
+The command updates only matching selectors in `.openidea/settings.toml`,
+`.openidea/run.toml` and `.openidea/run.local.toml`. It covers the project
+default, PHP and Node targets, Python's target interpreter (reset to automatic
+discovery), saved configurations and templates. It leaves other targets,
+commands, arguments, environments and before-launch tasks alone.
+
+For global settings, or to migrate manually without write access, choose
+**Local machine** under **Settings › Run Targets** and **Run on** for affected
+configurations and templates. Check the language settings for PHP, Node and
+Python too. The old `registerRunTarget` setting is ignored.
+
 ## Troubleshooting
 
 - If tasks change when moving between folders, this is Mise's normal hierarchy
@@ -138,16 +209,6 @@ before invoking these tasks.
   root-level marker such as `mise.toml`, `.mise.toml`, `.tool-versions`, or
   `.miserc.toml` exists, the project is trusted, and the optional
   `process:mise` capability is granted. Then refresh the project or reopen it.
-- The one-time “Use Mise” Run Target prompt is remembered by OpenIDEA per
-  project/plugin/target. Re-enabling the setting does not reset that answer;
-  choose Mise explicitly under Settings › Run Targets or a configuration's
-  **Run on** selector.
-- A selected plugin Run Target cannot be used for Debug in the current
-  OpenIDEA Plugin API. Use Local machine for a generated Mise task
-  configuration, then use Debug from the Run/Debug selector when that task has
-  a recognized or configured debugger. The Mise Tasks view has no Debug button;
-  this is intentional because a generic Mise shell task does not itself define
-  a language debugger.
 - Mise accepts TOML 1.1 multiline inline tables, but Taplo/Better TOML may
   still diagnose them with messages such as `expected new line`. Use
   **Alt+Enter → Mise: Convert multiline env to TOML 1.0-compatible keys**;

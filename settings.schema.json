@@ -18,10 +18,10 @@
       "description": "Resolve Mise's parent, local, environment, and nested configuration hierarchy from the active editor's directory. Disable to always use the project root.",
       "default": true
     },
-    "registerRunTarget": {
+    "syncJavaSdk": {
       "type": "boolean",
-      "title": "Offer Mise as a run target",
-      "description": "Make the mise exec wrapper available in the Run Target selector for Run and Test. OpenIDEA does not currently support Debug on plugin-provided run targets; keep Local machine selected when debugging.",
+      "title": "Use the Mise JDK for the root module",
+      "description": "Match the project root's Mise JDK against OpenIDEA SDKs and contribute it in memory. Requires build.read and project.structure.",
       "default": false
     },
     "debugTaskRules": {
@@ -39,7 +39,7 @@
           "debugger": {
             "type": "string",
             "title": "Debugger",
-            "enum": ["auto", "disabled", "node", "python", "go", "dotnet", "native"],
+            "enum": ["auto", "disabled", "node", "python", "go", "dotnet", "native", "java"],
             "default": "auto"
           },
           "commandContains": {

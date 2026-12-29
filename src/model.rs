@@ -30,6 +30,9 @@ pub struct MiseTask {
     /// persisted in the plugin cache or sent to the WebView.
     #[serde(default, skip_serializing)]
     pub run: Vec<String>,
+    /// Explicit task options can consume appended arguments or replace the IDE agent.
+    #[serde(skip)]
+    pub custom_launch: bool,
     /// The source file of a file task, when Mise reports one. Like `run`, this
     /// is intentionally excluded from serialized snapshots.
     #[serde(default, skip_serializing)]
@@ -48,6 +51,8 @@ pub struct MiseTool {
     pub requested_version: String,
     #[serde(default)]
     pub source: String,
+    #[serde(skip)]
+    pub install_path: Option<String>,
     pub installed: bool,
     pub active: bool,
 }
@@ -187,6 +192,16 @@ pub fn parse_tasks(text: &str) -> Result<Vec<MiseTask>, String> {
             dir: string_field(row, "dir").unwrap_or_default(),
             hidden: row.get("hide").and_then(Value::as_bool).unwrap_or(false),
             run,
+            custom_launch: row.get("shell").is_some_and(|s| !s.is_null())
+                || row
+                    .get("usage")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                || row.get("env").and_then(Value::as_array).is_some_and(|env| {
+                    env.iter().filter_map(Value::as_str).any(|entry| {
+                        entry.starts_with("JAVA_TOOL_OPTIONS=") || entry.contains("jdwp")
+                    })
+                }),
             file,
             debug_kind,
             debug_command_contains: None,
@@ -228,6 +243,7 @@ pub fn parse_tools(text: &str) -> Result<Vec<MiseTool>, String> {
                 version,
                 requested_version: string_field(entry, "requested_version").unwrap_or_default(),
                 source,
+                install_path: string_field(entry, "install_path"),
                 installed: entry
                     .get("installed")
                     .and_then(Value::as_bool)
@@ -444,12 +460,12 @@ fn debug_kind_from_command(command: &str) -> Option<&'static str> {
                         }
                     }
                     if let Some(nested) = words.next() {
-                        return classify_debug_program(nested);
+                        return classify_debug_program(nested, words);
                     }
                 }
                 break;
             }
-            return classify_debug_program(word);
+            return classify_debug_program(word, words);
         }
     }
     None
@@ -474,7 +490,10 @@ fn is_environment_assignment(word: &str) -> bool {
             .all(|character| character == '_' || character.is_ascii_alphanumeric())
 }
 
-fn classify_debug_program(program: &str) -> Option<&'static str> {
+fn classify_debug_program<'a>(
+    program: &str,
+    args: impl Iterator<Item = &'a str>,
+) -> Option<&'static str> {
     let program = program
         .rsplit(['/', '\\'])
         .next()
@@ -487,12 +506,39 @@ fn classify_debug_program(program: &str) -> Option<&'static str> {
             Some("python")
         }
         "dotnet" => Some("dotnet"),
+        // OpenIDEA discovers only JVMs already listening for JDWP. Never
+        // enable a debug port ourselves or infer Java from build wrappers.
+        "java" | "javaw" => args
+            .take_while(|arg| arg.starts_with('-'))
+            .any(jdwp_listener)
+            .then_some("java"),
         // `go run` and package-manager wrappers are deliberately not inferred:
         // their launcher is itself a debuggable process and OpenIDEA could
         // attach before the user's child process starts. Users can override
         // these tasks with `debugTaskRules` and `commandContains`.
         _ => None,
     }
+}
+
+fn jdwp_listener(arg: &str) -> bool {
+    let Some(options) = arg
+        .strip_prefix("-agentlib:jdwp=")
+        .or_else(|| arg.strip_prefix("-Xrunjdwp:"))
+    else {
+        return false;
+    };
+    let mut fields = options.split(',');
+    fields.clone().any(|field| field == "transport=dt_socket")
+        && fields.clone().any(|field| field == "server=y")
+        && fields.any(|field| {
+            field.strip_prefix("address=").is_some_and(|address| {
+                address
+                    .rsplit(':')
+                    .next()
+                    .and_then(|port| port.parse::<u16>().ok())
+                    .is_some_and(|port| port != 0)
+            })
+        })
 }
 
 fn task_refs(value: Option<&Value>) -> Vec<String> {

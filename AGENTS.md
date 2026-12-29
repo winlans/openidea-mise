@@ -3,13 +3,13 @@
 ## Project
 
 - This is an independent Rust port of Mise integration for OpenIDEA (`winlans.mise`).
-- Current line: `0.2.0`; OpenIDEA Plugin API `1.10`; CLI/SDK `v0.1.47`; runtime target `wasm32-wasip2`; Rust edition 2024, minimum Rust 1.98.
+- Current line: `0.2.0`; OpenIDEA Plugin API `1.26`; CLI/SDK `v0.1.63`; runtime target `wasm32-wasip2`; Rust edition 2024, minimum Rust 1.98.
 - User-facing behavior is in `README.md`; release operations in `docs/releasing.md`; `CHANGELOG.md` is historical and intentionally brief.
 
 ## Architecture
 
 - `src/lib.rs`: plugin entry point, host lifecycle, tool-window message bridge,
-  snapshots, Run/Launch Configurations, optional `mise.exec` Run Target, file icons.
+  snapshots, Run/Launch Configurations, legacy target migration, file icons.
 - `src/mise.rs`: the only Mise process client (`tasks ls`, `ls`, `env`, `config ls`,
   and trust); always passes argv and uses `mise -C <context>` when needed.
 - `src/model.rs`: bounded JSON parsing, snapshot/view serialization, redaction flags,

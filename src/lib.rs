@@ -1,4 +1,7 @@
 mod graph;
+mod java_sdk;
+mod launch;
+mod migration;
 mod mise;
 mod model;
 mod state;
@@ -8,8 +11,7 @@ use crate::model::{MiseTask, Snapshot, task_configuration_id};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
     Debugger, Error, Event, Invocation, LaunchConfigurations, NotificationLevel, Plugin,
-    PluginLaunchConfiguration, PluginRunConfiguration, PluginRunTarget, RunConfigurations,
-    RunTargetLaunch, RunTargetValidation, host, register_plugin,
+    PluginLaunchConfiguration, PluginRunConfiguration, RunConfigurations, host, register_plugin,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -143,6 +145,17 @@ impl OpenideaMise {
                 Ok(configs) => snapshot.configs = configs,
                 Err(error) => snapshot.errors.push(format!("Configuration: {error}")),
             }
+        }
+
+        if snapshot.errors.is_empty()
+            && host::setting_bool("syncJavaSdk").unwrap_or(false)
+            && let Err(error) = java_sdk::sync(project, root, Some(&snapshot))
+        {
+            snapshot.errors.push(format!("Mise JDK: {error}"));
+        }
+
+        if migration::needed(project) {
+            snapshot.errors.push("This project still selects the retired Mise target. Run “Mise: Migrate Legacy Targets to Local Machine” and reopen the project.".into());
         }
 
         if let Err(error) = state::save(&snapshot) {
@@ -321,6 +334,7 @@ impl Plugin for OpenideaMise {
             "**/.mise/tasks/**",
             "**/.config/mise/tasks/**",
         ];
+        host::subscribe(openidea_plugin::EventKind::SettingsChanged)?;
         host::subscribe_paths("file-saved", &globs)?;
         host::subscribe_paths("files-changed", &globs)?;
         host::subscribe_paths("document-changed", &globs)?;
@@ -343,6 +357,21 @@ impl Plugin for OpenideaMise {
                 host::reveal_view(VIEW)?;
                 Ok(None)
             }
+            "migrate-targets" => {
+                let (project, _) = Self::root(ctx)?;
+                let count = migration::apply(&project)?;
+                let message = if count == 0 {
+                    "No legacy Mise targets found in project files. Check global Run Targets if an old target still appears.".to_owned()
+                } else {
+                    let _ = host::refresh_run_configurations(Some(&project));
+                    format!(
+                        "Updated {count} project file(s). Reopen the project to reload its settings."
+                    )
+                };
+                host::notify(NotificationLevel::Info, "Mise target migration", &message);
+                Ok(None)
+            }
+            "prepare-task" => launch::prepare(ctx, arg),
             "run-task" => match self.run_task(ctx, arg) {
                 Ok(result) => Ok(result),
                 Err(error) => {
@@ -355,9 +384,13 @@ impl Plugin for OpenideaMise {
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
+        let mut sync_jdk = false;
+        let mut refresh_debuggers = false;
+        let mut settings_changed = false;
         for event in events {
             match event {
                 Event::FileSaved(path) if is_hierarchy_path(path) => {
+                    sync_jdk = true;
                     self.invalidate(ctx);
                     self.refresh_icons(ctx);
                     self.post_invalidation(ctx, true);
@@ -370,6 +403,7 @@ impl Plugin for OpenideaMise {
                         .chain(&changes.removed)
                         .any(|path| is_hierarchy_path(path)) =>
                 {
+                    sync_jdk = true;
                     self.invalidate(ctx);
                     self.refresh_icons(ctx);
                     self.post_invalidation(ctx, true);
@@ -378,12 +412,29 @@ impl Plugin for OpenideaMise {
                     self.invalidate_memory(ctx);
                     self.post_invalidation(ctx, false);
                 }
-                Event::Other { kind, .. } if kind == "settings-changed" => {
-                    if let Ok((project, _)) = Self::root(ctx) {
-                        let _ = configure_run_target(&project);
+                Event::Other { kind, data } if kind == "settings-changed" => {
+                    if let Ok(keys) = serde_json::from_str::<Vec<String>>(data) {
+                        settings_changed |= keys.iter().any(|key| key == "syncJavaSdk");
+                        refresh_debuggers |= keys.iter().any(|key| key == "debugTaskRules");
                     }
                 }
                 _ => {}
+            }
+        }
+        if (sync_jdk || refresh_debuggers)
+            && let Some(project) = ctx.project()
+        {
+            let _ = host::refresh_run_configurations(Some(&project));
+        }
+        if (sync_jdk || settings_changed)
+            && let Ok((project, root)) = Self::root(ctx)
+        {
+            if host::setting_bool("syncJavaSdk").unwrap_or(false) {
+                if let Err(error) = java_sdk::sync(&project, &root, None) {
+                    host::notify(NotificationLevel::Error, "Mise JDK", &error);
+                }
+            } else if settings_changed {
+                let _ = project.set_structure(&Default::default());
             }
         }
     }
@@ -425,17 +476,6 @@ impl Views for OpenideaMise {
                 let request_id = message_request_id(&value);
                 match value.get("op").and_then(Value::as_str) {
                     Some(operation @ ("ready" | "refresh" | "sync")) => {
-                        // Run configuration exports are called while OpenIDEA is
-                        // rebuilding its detector cache. Registering a Run Target
-                        // from that export emits RunTargetsChanged before the new
-                        // configurations have been committed, leaving the selected
-                        // plugin configuration temporarily orphaned. Keep target
-                        // registration on explicit lifecycle/UI paths instead.
-                        if operation == "ready"
-                            && let Ok((project, _)) = Self::root(ctx)
-                        {
-                            let _ = configure_run_target(&project);
-                        }
                         let refresh = operation != "sync";
                         match self.post_snapshot(ctx, refresh, session_id, request_id) {
                             Ok(()) => Ok(()),
@@ -515,38 +555,6 @@ impl RunConfigurations for OpenideaMise {
             .iter()
             .map(|task| launch_configuration(project_root, task).config)
             .collect()
-    }
-}
-
-impl RunTargetValidation for OpenideaMise {
-    fn validate(
-        &mut self,
-        project: &str,
-        target_id: &str,
-        launch: &RunTargetLaunch,
-    ) -> Result<(), String> {
-        if target_id != "mise.exec" {
-            return Ok(());
-        }
-        let Some(project_handle) = host::project_of(project) else {
-            return Err("The OpenIDEA project is no longer open.".into());
-        };
-        let root = project_handle
-            .root()
-            .map_err(|error| format!("Could not read the project root: {error}"))?;
-        if !path_is_within(&launch.cwd, &root) {
-            return Err(format!(
-                "Mise can only run inside this project. `{}` is outside `{root}`.",
-                launch.cwd
-            ));
-        }
-        mise::validate_context(&project_handle, &launch.cwd).map_err(|error| {
-            if mise::requires_trust(&error) {
-                "The Mise configuration for this working directory is not trusted. Open the Mise tool window and choose Trust before running.".into()
-            } else {
-                format!("Mise could not validate this working directory: {error}")
-            }
-        })
     }
 }
 
@@ -770,10 +778,14 @@ fn command_basename(program: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn apply_debug_task_rules(tasks: &mut [MiseTask]) {
-    let rules = host::setting("debugTaskRules")
+fn debug_task_rules() -> Vec<DebugTaskRule> {
+    host::setting("debugTaskRules")
         .and_then(|value| serde_json::from_str::<Vec<DebugTaskRule>>(&value).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn apply_debug_task_rules(tasks: &mut [MiseTask]) {
+    let rules = debug_task_rules();
     for task in tasks {
         let Some(rule) = rules.iter().rev().find(|rule| rule.task == task.name) else {
             continue;
@@ -784,7 +796,7 @@ fn apply_debug_task_rules(tasks: &mut [MiseTask]) {
                 task.debug_kind = None;
                 task.debug_command_contains = None;
             }
-            "node" | "python" | "go" | "dotnet" | "native" => {
+            "node" | "python" | "go" | "dotnet" | "native" | "java" => {
                 task.debug_kind = Some(rule.debugger.clone());
                 task.debug_command_contains = (!rule.command_contains.trim().is_empty())
                     .then(|| rule.command_contains.trim().to_owned());
@@ -840,25 +852,6 @@ fn comparable_path(path: &str) -> String {
     } else {
         normalized
     }
-}
-
-fn configure_run_target(project: &openidea_plugin::Project) -> Result<(), Error> {
-    if !host::setting_bool("registerRunTarget").unwrap_or(false) {
-        host::unregister_run_target(project, "mise.exec");
-        return Ok(());
-    }
-    host::register_run_target(
-        project,
-        &PluginRunTarget {
-            id: "mise.exec".into(),
-            name: "Mise".into(),
-            program: "mise".into(),
-            args: vec!["exec".into(), "--".into()],
-            workdir_args: Vec::new(),
-            container_root: None,
-            commands: Vec::new(),
-        },
-    )
 }
 
 const FILE_TASK_DIRECTORIES: [&str; 5] = [
@@ -1097,7 +1090,6 @@ register_plugin!(
     views,
     run_configurations,
     launch_configurations,
-    run_target_validation,
     providers,
     hover,
     language_features,
@@ -1193,6 +1185,24 @@ mod tests {
     }
 
     #[test]
+    fn refresh_reports_legacy_target_without_writing_or_registering_it() {
+        let host = host_with_mise();
+        let text = r#"run.defaultTarget = "plugin-target:12:winlans.misemise.exec""#;
+        host.add_file(".openidea/settings.toml", text);
+        let snapshot = OpenideaMise::default().refresh(&host.invocation()).unwrap();
+        assert!(
+            snapshot
+                .errors
+                .iter()
+                .any(|e| e.contains("Migrate Legacy Targets"))
+        );
+        assert_eq!(snapshot.tasks[0].name, "build");
+        let project = host.invocation().project().unwrap();
+        assert_eq!(project.read_file(".openidea/settings.toml").unwrap(), text);
+        assert!(host.run_targets().is_empty());
+    }
+
+    #[test]
     fn legacy_run_configurations_keep_mise_tasks_available() {
         let host = host_with_mise();
         let mut plugin = OpenideaMise::default();
@@ -1209,17 +1219,19 @@ mod tests {
     }
 
     #[test]
-    fn mise_run_target_is_opt_in_and_is_withdrawn_when_disabled() {
-        let host = host_with_mise();
-        let project = host.invocation().project().unwrap();
-
+    fn old_opt_in_does_not_restore_the_retired_target() {
+        let host = host_with_mise().with_capabilities(&[
+            "project.read",
+            "events",
+            "editor.read",
+            "storage",
+        ]);
         host.set_setting("registerRunTarget", "true");
-        configure_run_target(&project).unwrap();
-        assert_eq!(host.run_targets().len(), 1);
-
-        host.set_setting("registerRunTarget", "false");
-        configure_run_target(&project).unwrap();
+        OpenideaMise::default()
+            .activate(&openidea_plugin::Context::default())
+            .unwrap();
         assert!(host.run_targets().is_empty());
+        assert!(host.process_runs().is_empty());
     }
 
     #[test]
@@ -1269,65 +1281,6 @@ mod tests {
             }) if kind == "node" && command == "server.mjs"
         ));
         assert_eq!(debugger("install"), None);
-    }
-
-    #[test]
-    fn mise_run_target_validation_checks_project_scope_and_trust() {
-        let host = host_with_mise();
-        host.on_process("mise", |args, _| match args {
-            [flag, context, a, b, c]
-                if flag == "-C"
-                    && context == "/project/backend"
-                    && a == "config"
-                    && b == "ls"
-                    && c == "--json" =>
-            {
-                Ok(ProcessOutput {
-                    status: Some(0),
-                    stdout: "[]".into(),
-                    stderr: String::new(),
-                })
-            }
-            _ => Err(Error::Invalid(format!("unexpected mise args: {args:?}"))),
-        });
-        let mut plugin = OpenideaMise::default();
-        let launch = RunTargetLaunch {
-            operation: openidea_plugin::RunTargetOperation::Run,
-            program: "npm".into(),
-            cwd: "/project/backend".into(),
-        };
-
-        assert!(
-            host.validate_run_target(&mut plugin, "mise.exec", &launch)
-                .is_ok()
-        );
-        assert_eq!(
-            host.process_runs().last().unwrap().args,
-            ["-C", "/project/backend", "config", "ls", "--json"]
-        );
-
-        let outside = RunTargetLaunch {
-            cwd: "/other/project".into(),
-            ..launch.clone()
-        };
-        assert!(
-            host.validate_run_target(&mut plugin, "mise.exec", &outside)
-                .unwrap_err()
-                .contains("outside")
-        );
-
-        host.on_process("mise", |_, _| {
-            Ok(ProcessOutput {
-                status: Some(1),
-                stdout: String::new(),
-                stderr: "Config files in /project/mise.toml are not trusted.".into(),
-            })
-        });
-        assert!(
-            host.validate_run_target(&mut plugin, "mise.exec", &launch)
-                .unwrap_err()
-                .contains("not trusted")
-        );
     }
 
     #[test]
@@ -1444,6 +1397,7 @@ mod tests {
 
         plugin.handle_events(
             &[Event::DocumentChanged(openidea_plugin::DocumentChanged {
+                project: Some("/project".into()),
                 path: "/project/mise.toml".into(),
                 base_version: 1,
                 version: 2,
@@ -1485,6 +1439,56 @@ mod tests {
         assert_eq!(
             host.configuration_runs()[0].1,
             task_configuration_id("build")
+        );
+    }
+
+    #[test]
+    fn java_debug_keeps_mise_run_and_targets_only_the_application() {
+        let host = host_with_mise();
+        let mut plugin = OpenideaMise::default();
+        host.set_setting(
+            "debugTaskRules",
+            r#"[{"task":"boot","debugger":"java","commandContains":"demo.Application"}]"#,
+        );
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: r#"["debugTaskRules"]"#.into(),
+            }],
+            &host.invocation(),
+        );
+        assert_eq!(
+            host.refreshed_run_configurations(),
+            vec![Some("/project".into())]
+        );
+        let mut tasks = model::parse_tasks(r#"[
+            {"name":"boot","run":["mvn spring-boot:run"]},
+            {"name":"demo","run":["java -agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005 Demo"]},
+            {"name":"plain","run":["java Demo"]},
+            {"name":"client","run":["java -agentlib:jdwp=transport=dt_socket,server=n,address=127.0.0.1:5005 Demo"]}
+        ]"#).unwrap();
+        assert!(tasks[0].debug_kind.is_none());
+        apply_debug_task_rules(&mut tasks);
+        let launch = launch_configuration("/project", &tasks[0]);
+        assert_eq!(launch.config.program, "mise");
+        assert_eq!(launch.config.args, ["run", "boot"]);
+        assert!(
+            matches!(launch.debugger,Some(Debugger::AttachChild{kind,command_contains:Some(filter)}) if kind=="java" && filter=="demo.Application")
+        );
+        assert_eq!(
+            tasks
+                .iter()
+                .find(|t| t.name == "demo")
+                .unwrap()
+                .debug_kind
+                .as_deref(),
+            Some("java")
+        );
+        assert!(
+            tasks
+                .iter()
+                .filter(|t| matches!(t.name.as_str(), "plain" | "client"))
+                .all(|task| task.debug_kind.is_none())
         );
     }
 
@@ -1723,10 +1727,7 @@ mod tests {
         assert!(ICON.contains(r##"stroke="#CACCD2""##));
         assert!(!ICON.contains("data-themed"));
         let settings: Value = serde_json::from_str(SETTINGS).unwrap();
-        assert_eq!(
-            settings["properties"]["registerRunTarget"]["default"],
-            false
-        );
+        assert!(settings["properties"].get("registerRunTarget").is_none());
         assert_eq!(
             settings["properties"]["followEditorContext"]["default"],
             true

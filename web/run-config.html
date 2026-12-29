@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Mise Task</title>
+<style>
+  :root { color-scheme: light dark; font: 13px system-ui; }
+  body { margin: 8px; }
+  label { display: flex; align-items: center; gap: 12px; }
+  input { flex: 1; min-width: 0; font: 13px monospace; padding: 5px 8px; }
+  p { line-height: 1.5; opacity: .8; }
+</style>
+<label>Task <input id="task" autocomplete="off" placeholder="dev"></label>
+<p>Use Local machine for Debug. OpenIDEA adds debug options at launch for supported Java tasks.</p>
+<script>
+  const api = window.openidea.runConfig;
+  const task = document.getElementById("task");
+  let args = [];
+  function show(config) {
+    args = config.args;
+    task.readOnly = config.kind === "plugin";
+    if (document.activeElement !== task) task.value = args[1] || "";
+  }
+  api.onChange(show);
+  api.get().then(show);
+  task.oninput = () => {
+    const name = task.value.trim();
+    api.setErrors(!name || name.startsWith("-") ? {task: "Enter a Mise task name"} : {});
+    if (name && !name.startsWith("-")) api.patch({args: ["run", name, ...args.slice(2)]});
+  };
+</script>
+</html>

@@ -3,7 +3,7 @@ name = "openidea-mise"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Mise tasks, tools, environment and run targets for OpenIDEA"
+description = "Mise tasks, tools, environment and debugging for OpenIDEA"
 license = "Apache-2.0"
 repository = "https://github.com/winlans/openidea-mise"
 publish = false
@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.47" }
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.63" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml_edit = "0.25"
