@@ -104,7 +104,7 @@ mod tests {
     fn opt_in_contributes_and_withdraws_only_the_root_module() {
         let (host, project) = setup();
         let mut plugin = OpenideaMise::default();
-        plugin.refresh_context(&project, "/project", "/project");
+        plugin.refresh_context(&project, "/project", "/project", &[]);
         assert!(host.project_structure().is_none());
         host.set_setting("syncJavaSdk", "true");
         plugin.handle_events(

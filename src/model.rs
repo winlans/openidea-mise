@@ -166,6 +166,21 @@ impl Snapshot {
     }
 }
 
+// Mise applies these settings itself. Literal heap sizes cannot install a
+// second debug agent. Keep other JVM flags and interpolations conservative.
+fn heap_option(option: &str) -> bool {
+    let Some(size) = option
+        .strip_prefix("-Xmx")
+        .or_else(|| option.strip_prefix("-Xms"))
+    else {
+        return false;
+    };
+    let digits = size
+        .strip_suffix(['k', 'K', 'm', 'M', 'g', 'G', 't', 'T'])
+        .unwrap_or(size);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn parse_tasks(text: &str) -> Result<Vec<MiseTask>, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|error| format!("invalid task JSON: {error}"))?;
@@ -204,7 +219,10 @@ pub fn parse_tasks(text: &str) -> Result<Vec<MiseTask>, String> {
             custom_launch: row.get("shell").is_some_and(|s| !s.is_null())
                 || row.get("env").and_then(Value::as_array).is_some_and(|env| {
                     env.iter().filter_map(Value::as_str).any(|entry| {
-                        entry.starts_with("JAVA_TOOL_OPTIONS=") || entry.contains("jdwp")
+                        entry.contains("jdwp")
+                            || entry
+                                .strip_prefix("JAVA_TOOL_OPTIONS=")
+                                .is_some_and(|opts| !opts.split_ascii_whitespace().all(heap_option))
                     })
                 }),
             file,

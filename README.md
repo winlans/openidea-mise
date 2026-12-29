@@ -14,6 +14,8 @@ sandboxed `wasm32-wasip2` component.
   Tools are grouped by the configuration that selected them, with distinct
   nested-project, project, inherited, global, system, and unselected-installed
   sections.
+- Install missing project tools, switch versions and run environment checks.
+- Choose a nested Mise module and launch its tasks from the Run/Debug selector.
 - Follow Mise's parent, global, local, environment-specific, and nested
   configuration hierarchy from the active editor directory. The Configuration
   tab shows the files reported by `mise config ls --json` and the effective
@@ -31,9 +33,9 @@ sandboxed `wasm32-wasip2` component.
   dependency navigation, diagnostics, highlighting, and Run gutter actions.
 - Apply the official Mise icon dynamically to recognized configuration files,
   File Task folders, and File Task sources in the project tree.
-- Use generated Run Configurations named exactly after each task. The Tasks
-  view deliberately exposes Run only; debugging is done from the generated
-  configuration in OpenIDEA's Run/Debug selector. The plugin keeps the API 1.4
+- Use **Run** in the Tasks view. For Debug, select the same task in the
+  OpenIDEA toolbar so the IDE can prepare the debugger before launch.
+  The plugin keeps the API 1.4
   `run-configurations` export for compatibility and also supplies the API 1.9+
   Launch Configuration export with environment and debugger metadata. Direct
   Node.js, Python and .NET commands, plus supported File Tasks, can attach the
@@ -84,8 +86,12 @@ The directory can be absolute within the project, project-relative or start with
 | No explicit environment | `mise run dev` (Mise can still inherit `MISE_ENV`) |
 
 Run and Debug resolve the same selection at launch. Existing configurations
-inherit the project default. **Force execution** and **Skip dependencies** add
-`--force` and `--skip-deps`. The Mise options field accepts `--jobs=N`,
+inherit the project default. Expand **Mise environment variables** to inspect
+the selected directory and profile before task-specific changes. Sensitive
+values are masked. This read-only preview leaves the IDE’s explicit environment
+overrides unchanged.
+
+The Mise options field accepts `--force`, `--skip-deps`, `--jobs=N`,
 `--output=prefix|interleave|keep-order|quiet`, `--continue-on-error`, `--skip-tools`,
 `--verbose`, `--quiet`, `--raw` and `--locked`. Use streaming output for Debug.
 The preview shows the equivalent Run command. Debug options are temporary.
@@ -110,7 +116,7 @@ The form reads `mise tasks info <task> --json` on demand. Choose an audience
 and optionally enter a message. Mise supplies omitted defaults. One-off forms
 run in a terminal, keeping their arguments separate from saved configurations.
 To reuse values with Run and Debug, fill in the same fields in the configuration
-editor. Use **Manual arguments** for custom argv or unsupported usage schemas.
+editor. The **Task arguments** field appears automatically for tasks without a usable form or when saved arguments cannot be mapped to the form.
 Quotes group arguments with spaces. The editor does not expand shell expressions.
 The plugin masks recognized sensitive options in previews and rejects them in
 saved forms. Arguments may appear in IDE configuration files or process output.
@@ -131,12 +137,54 @@ because the debugger could attach to the wrong child. Use **Task debugger
 overrides** in the Mise plugin settings for those tasks, optionally narrowing
 the child process with **Command contains**.
 
-The tool window follows the focused editor directory by default. Disable
-**Follow the active editor directory** in the plugin settings to resolve all
-Mise data from the project root instead. Generated Run Configurations use the
-project-root context because OpenIDEA's configuration provider is project
-scoped; a task selected from a nested context is opened in a terminal with
-`mise -C <directory> run <task>`.
+## Work with multiple modules
+
+The Mise window follows the focused editor directory by default. Disable
+**Follow the active editor directory** to default to the project root.
+When nested configurations or File Tasks are found, use the directory picker
+to stay on **Project root** or a module while editing other files. Select
+**Default directory** to resume the configured behavior. The selection lasts
+for the plugin session. Environment selection remains project-wide.
+
+For a project with `mise.toml`, `api/mise.toml` and `web/mise.toml` each defining
+`dev`, the toolbar offers `dev`, `api:dev` and `web:dev`. Each runs `mise run dev`
+in its own directory. The same configuration supports Debug for recognized
+commands. A debugger override named `api:dev` takes priority over `dev` in
+`api`. Inherited tasks remain visible in the Mise window without creating
+duplicate module configurations.
+
+OpenIDEA needs a supported marker at the project root to request automatic
+configurations. Discovery examines up to 10,000 project files, skipping common
+dependency and build directories. Toolbar discovery queries up to 24 nested
+modules in path order within the host time budget and exports up to 1,000
+configurations. If a module is absent, add a **Mise Task** with its working
+directory or use the Mise window, which can run tasks in a terminal with
+`mise -C <directory> run <task>`. Disable **Discover nested Mise modules**
+to turn off module discovery.
+
+## Manage tools and check the environment
+
+Select the directory and environment first. Open **Tools** and choose
+**Install missing** to install missing requests from project files. Select
+**Manage…** on a tool for individual actions.
+
+| Action | Effect |
+| --- | --- |
+| List versions / Check updates | Show remote versions or available updates in a terminal. |
+| Install version | Install the entered version without changing the project request. |
+| Use in project | Install if needed and replace the request in the displayed project TOML file, which may be shared with other modules. |
+| Upgrade | Upgrade a project tool within its configured range and keep previous installations with `--no-prune`. |
+
+Review the command before confirming an install, switch or upgrade. Mise may
+download tools, run installation hooks and update lockfiles. Check the terminal
+for completion, then click **Refresh**. For global or external configurations,
+edit the source file separately to change its version request.
+
+In **Doctor**, click **Run checks** to refresh the current directory and
+inspect CLI diagnostics, shell integration, missing tools, Java and Maven
+availability, JDK discovery and legacy target migration. The report shows
+counts and checks without the raw `mise doctor --json` output. Run checks
+again after changes. **Review tools** opens the tool list for this directory.
 
 When Mise reports an untrusted configuration, the tool window shows explicit
 **Trust** and **Cancel** actions. Trust invokes `mise --yes trust` in the active
@@ -154,7 +202,7 @@ Run action always starts a normal run. No second task is required.
 run = "java -jar target/app.jar"
 ```
 
-For inline tasks at the project root, leave **Task debugger
+For inline tasks at the project root or in a module, leave **Task debugger
 overrides** on **auto**. The toolbar prepares the following launches.
 
 | Task command | Debug behavior |
@@ -162,7 +210,7 @@ overrides** on **auto**. The toolbar prepares the following launches.
 | `java -jar target/app.jar` or `java -cp target/classes demo.Application` | Mise uses a temporary Bash shell to add JDWP directly to the Java invocation on a dynamic loopback port. Requires Bash and /dev/fd on Unix. |
 | `run = ["mvn package", "java -jar target/app.jar"]` | Build normally and attach only to the final application. |
 | `mvn spring-boot:run` or `./mvnw spring-boot:run` | Forward `-Dspring-boot.run.jvmArguments` to suspend the application JVM. |
-| `./gradlew bootRun` or `gradle :app:run` | Forward `--debug-jvm` to the final Gradle task. Its debug port must be available (usually 5005). |
+| `./gradlew bootRun` or `gradle :app:run` | Forward `--debug-jvm` to the final Gradle task. Its debug port must be available (usually 5005). Literal heap settings such as `JAVA_TOOL_OPTIONS=-Xmx2g` are preserved. |
 
 Maven and Gradle tasks must forward trailing arguments and print the JDWP
 listening line. Keep the listener on loopback. Automatic injection skips

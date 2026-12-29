@@ -39,3 +39,35 @@ test("usage fields preserve saved argv and require missing arguments", () => {
   assert.deepEqual(form.parameters(host,fields,saved,()=>{})(),saved);
   assert.equal(form.parameters(host,fields,["--extra"],()=>{}),null);
 });
+
+test("configuration keeps saved flags and separates the Mise preview from IDE overrides", async () => {
+  const controls = {};
+  const element = () => ({
+    value:"", children:[], append(...items){this.children.push(...items)},
+    replaceChildren(...items){this.children=items}, replaceWith(){}, add(){},
+    addEventListener(event,fn){this[event]=fn}
+  });
+  const document = {createElement:element, querySelector:element, getElementById:id => controls[id] ??= element()};
+  const config = {id:"task",kind:"plugin",params:{miseOptions:'["--force","--skip-deps"]'},
+    args:["run","dev","--port","8080"],projectRoot:"/p",cwd:"/p"};
+  let receive, request, patch, lookup;
+  const openidea = {
+    runConfig:{get:async()=>config,onChange(){},setErrors(){},patch:async p=>{patch=p}},
+    onMessage:fn=>{receive=fn},postMessage:text=>{request=JSON.parse(text)}
+  };
+  const editor = fs.readFileSync(__dirname + "/../web/run-config.js","utf8");
+  new Function("window","document","ResizeObserver","Option","setTimeout",source + "\n" + editor)(
+    {openidea},document,class {observe(){}},class {},fn=>{lookup=fn});
+  await Promise.resolve();
+  lookup();
+  assert.equal(controls.options.value,"--force --skip-deps");
+  assert.equal(controls.raw.value,"--port 8080");
+  receive(JSON.stringify({...request,defaultProfile:"test",profiles:["test"],tasks:["dev"],
+    fields:[],environment:[{name:"STAGE",value:"preview-only"}]}));
+  assert.equal(controls.variables.children[0].children[1].textContent,"preview-only");
+  controls.options.input();
+  assert.equal(patch.params.miseOptions,config.params.miseOptions);
+  assert.deepEqual(patch.args,config.args);
+  assert.ok(!("env" in patch));
+  assert.doesNotMatch(JSON.stringify(patch),/preview-only/);
+});

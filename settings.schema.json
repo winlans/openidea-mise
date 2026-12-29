@@ -18,6 +18,12 @@
       "description": "Resolve Mise's parent, local, environment, and nested configuration hierarchy from the active editor's directory. Disable to always use the project root.",
       "default": true
     },
+    "discoverModules": {
+      "type": "boolean",
+      "title": "Discover nested Mise modules",
+      "description": "List nested projects in the Mise window and generate module-specific Run and Debug configurations.",
+      "default": true
+    },
     "syncJavaSdk": {
       "type": "boolean",
       "title": "Use the Mise JDK for the root module",
@@ -27,7 +33,7 @@
     "debugTaskRules": {
       "type": "array",
       "title": "Task debugger overrides",
-      "description": "Override automatic debugger detection for individual Mise tasks. Command contains narrows the child process selected by OpenIDEA.",
+      "description": "Match a task name such as dev or a more specific module task such as api:dev. Command contains narrows the child process selected by OpenIDEA.",
       "default": [],
       "items": {
         "type": "object",

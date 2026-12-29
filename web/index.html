@@ -43,7 +43,8 @@
       outline: 2px solid var(--openidea-focus-ring); outline-offset: 1px;
     }
     button:disabled { cursor: default; opacity: .6; }
-    .task-actions { display: flex; gap: 4px; justify-content: flex-end; }
+    .task-actions { text-align:right; white-space:nowrap; }
+    #tasks th:last-child { width:72px; }
     .tabs {
       display: flex; align-items: center; gap: 2px;
       min-height: var(--openidea-corner-inset-height, 0);
@@ -56,7 +57,7 @@
     }
     .tab.active { color: var(--openidea-fg-strong); border-bottom-color: var(--openidea-accent); }
     .tabs-spacer { flex: 1; }
-    .refresh { margin: 0 0 5px 8px; padding: 3px 8px; }
+    .refresh { margin: 0 0 4px 8px; padding: 3px 8px; }
     .content { min-width: 0; min-height: 0; overflow: auto; padding: 10px; }
     .toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
     input {
@@ -184,7 +185,15 @@
   <link rel="stylesheet" href="parameters.css">
   <style>
     .tabs { flex-wrap:wrap; }
-    .profile-picker { display:flex; align-items:center; gap:5px; margin-bottom:4px; }
+    #module { max-width:155px; }
+    .toolbar { align-items:center; flex-wrap:wrap; }
+    .diagnosis th:first-child { width:23%; }
+    .diagnosis th:nth-child(2) { width:14%; }
+    .check-ok { color:var(--openidea-success); }
+    .check-warn { color:var(--openidea-warning); }
+    #manage-source { overflow-wrap:anywhere; }
+    #tools .tool-group td { vertical-align:middle; }
+    .profile-picker { display:flex; flex-wrap:wrap; min-width:0; align-items:center; gap:5px; margin-bottom:4px; }
     .profile-picker :is(input,select) { width:175px; }
     dialog { max-height:calc(100vh - 10px); color:var(--openidea-fg); background:var(--openidea-bg); border:1px solid var(--openidea-border); border-radius:8px; width:min(480px,95vw); padding:16px; }
     dialog::backdrop { background:#0005; }
@@ -199,8 +208,10 @@
       <button class="tab" data-tab="tools" type="button">Tools <span id="tool-count"></span></button>
       <button class="tab" data-tab="configuration" type="button">Configuration <span id="config-count"></span></button>
       <button class="tab" data-tab="environment" type="button">Environment <span id="env-count"></span></button>
+      <button class="tab" data-tab="doctor" type="button">Doctor</button>
       <span class="tabs-spacer"></span>
       <div class="profile-picker">
+        <select id="module" aria-label="Mise directory" title="Choose a module or follow editor settings"></select>
         <select id="profile" aria-label="Project environment" title="Project default environment"></select>
         <input hidden id="custom-profile" aria-label="Custom environment" placeholder="dev or test,local">
         <button hidden id="apply-profile" class="run">Apply</button>
@@ -211,6 +222,7 @@
       <div id="search-bar" class="toolbar"><input id="search" type="search" placeholder="Filter tasks"></div>
       <div id="tasks"></div>
       <div id="graph" class="hidden"></div>
+      <div id="doctor" class="hidden"></div>
       <div id="tools" class="hidden"></div>
       <div id="configuration" class="hidden"></div>
       <div id="environment" class="hidden"></div>
@@ -220,6 +232,17 @@
       <footer id="footer" class="footer">Loading Mise data…</footer>
     </div>
   </main>
+  <dialog id="manage" aria-labelledby="manage-title">
+    <div class="parameters">
+      <strong id="manage-title"></strong>
+      <small id="manage-source"></small>
+      <label>Version <input id="tool-version" list="versions" required maxlength="128" autocomplete="off"></label>
+      <datalist id="versions"></datalist>
+      <small id="manage-note"></small>
+      <div class="inline" id="tool-actions"></div>
+      <div class="inline"><button id="manage-close" type="button">Cancel</button></div>
+    </div>
+  </dialog>
   <dialog id="task-dialog" aria-labelledby="form-title">
     <form class="parameters" id="task-parameters" autocomplete="off">
       <strong id="form-title"></strong>
@@ -288,6 +311,8 @@
           op: "snapshot",
           project: text(source.project),
           profile: text(source.profile),
+          modules: list(source.modules || (state.project === source.project ? state.modules : [])),
+          pinned: text(source.pinned),
           profiles: list(source.profiles || state.profiles),
           context: text(source.context || source.project),
           tasks: list(source.tasks),
@@ -707,6 +732,71 @@
           host.append(cycles);
         }
       }
+      function action(label, handler) {
+        const button = make("button","run",label);
+        button.type = "button";
+        button.onclick = handler;
+        return button;
+      }
+      function requestAction(data) {
+        if (state.loading) return;
+        state.loading = true;
+        byId("footer").textContent = data.op === "doctor" ? "Checking Mise…" : "Waiting for Mise…";
+        send({...data,requestId:++latestRequestId});
+      }
+      function currentContext() {
+        return {project:state.project,context:state.context,profile:state.profile};
+      }
+      const localSource = path => comparablePath(path).startsWith(comparablePath(state.project) + "/");
+      function manage(tool) {
+        const dialog = byId("manage");
+        const input = byId("tool-version");
+        const context = currentContext();
+        const project = localSource(tool.source);
+        const canUse = project && tool.source.endsWith(".toml");
+        byId("manage-title").textContent = "Manage " + tool.name;
+        byId("manage-source").textContent = tool.source || "Installed outside this project's configuration";
+        const versions = state.tools.filter(t => t.name === tool.name && t.installed).map(t => t.version);
+        byId("versions").replaceChildren(...Array.from(new Set(versions),v => new Option(v,v)));
+        input.value = tool.requested_version || tool.version;
+        const buttons = byId("tool-actions");
+        const run = actionName => {
+          if (state.loading) return;
+          if (["install","use"].includes(actionName) && !input.reportValidity()) return;
+          dialog.close();
+          requestAction({...context,op:"manageTool",action:actionName,tool:tool.name,
+            source:tool.source,version:input.value.trim()});
+        };
+        buttons.replaceChildren(action("List versions",()=>run("versions")),action("Check updates",()=>run("outdated")));
+        if (project) buttons.append(action("Upgrade",()=>run("upgrade")));
+        buttons.append(action("Install version",()=>run("install")));
+        if (canUse) buttons.append(action("Use in project",()=>run("use")));
+        byId("manage-note").textContent = (canUse ? "Use in project changes the file shown above. " : "") +
+          "Install version leaves the request unchanged. Upgrade follows the configured range.";
+        dialog.showModal();
+      }
+      let diagnosis = null;
+      function renderDoctor() {
+        const host = byId("doctor");
+        const bar = make("div","toolbar");
+        bar.append(action("Run checks",()=>requestAction({op:"doctor"})),
+          action("Review tools",()=>setTab("tools")));
+        host.replaceChildren(bar);
+        if (!diagnosis || diagnosis.context !== state.context || diagnosis.profile !== state.profile) {
+          host.append(make("div","detail","Check Mise, shell integration, requested tools and JDK discovery in this context."));
+          return;
+        }
+        bar.append(make("span","detail","Last checked " + diagnosis.time));
+        const grid = table(["Check","Result","Details"]);
+        grid.className = "diagnosis";
+        for (const check of diagnosis.checks) {
+          const row = make("tr");
+          row.append(make("td","",check.name),make("td","check-"+check.status,
+            {ok:"OK",warn:"Review",info:"Info"}[check.status]),make("td","detail",check.detail));
+          grid.tBodies[0].append(row);
+        }
+        host.append(grid);
+      }
       function renderTools() {
         const host = byId("tools");
         host.replaceChildren();
@@ -716,6 +806,13 @@
           return;
         }
 
+        const missing = new Set(tools.filter(t => !t.installed && localSource(t.source) &&
+          t.version !== "system" && t.requested_version !== "system").map(t => t.name));
+        const bar = make("div","toolbar");
+        if (missing.size) bar.append(action("Install missing ("+missing.size+")",() =>
+          requestAction({...currentContext(),op:"manageTool",action:"missing"})));
+        bar.append(make("span","detail","Commands open in a terminal. Refresh after they finish."));
+        host.append(bar);
         const groupsBySource = new Map();
         tools.forEach(tool => {
           const source = toolSourceInfo(tool);
@@ -762,16 +859,18 @@
             : `${toolNames} tool${toolNames === 1 ? "" : "s"}, ${versions} versions`;
           header.append(source, make("span", "tool-group-count", count));
 
-          const grid = table(["Tool", "Version", "Requested", "State"]);
+          const grid = table(["Tool", "Version", "Requested", "State", "Actions"]);
           const body = grid.tBodies[0];
           group.tools.forEach(tool => {
             const row = make("tr");
-            const status = tool.active ? "Active" : tool.installed ? "Installed" : "Missing";
+            const status = tool.version === "system" || tool.requested_version === "system" ? "System" : !tool.installed ? "Missing" : tool.active ? "Active" : "Installed";
+            const controls = make("td");
+            controls.append(action("Manage…",()=>manage(tool)));
             row.append(
               make("td", "name", tool.name),
               make("td", "name", tool.version),
               make("td", "detail", tool.requested_version || "—"),
-              make("td", tool.active ? "status-ok" : "status-off", status)
+              make("td", status === "Missing" ? "check-warn" : tool.active ? "status-ok" : "status-off", status), controls
             );
             body.append(row);
           });
@@ -872,6 +971,13 @@
         renderTasks();
         renderGraph();
         renderTools();
+        renderDoctor();
+        const module = byId("module");
+        module.replaceChildren(new Option("Default directory",""),new Option("Project root",state.project));
+        for (const dir of state.modules) module.add(new Option(normalizePath(dir).slice(normalizePath(state.project).length+1),dir));
+        module.value = state.pinned;
+        module.title = state.context;
+        module.hidden = !state.modules.length && !state.pinned;
         renderConfiguration();
         renderEnvironment();
         const errors = byId("errors");
@@ -921,7 +1027,7 @@
       function setTab(tab) {
         activeTab = tab;
         document.querySelectorAll(".tab").forEach(button => button.classList.toggle("active", button.dataset.tab === tab));
-        ["tasks", "graph", "tools", "configuration", "environment"].forEach(id => byId(id).classList.toggle("hidden", id !== tab));
+        ["tasks", "graph", "tools", "configuration", "environment", "doctor"].forEach(id => byId(id).classList.toggle("hidden", id !== tab));
         byId("search-bar").classList.toggle("hidden", tab !== "tasks");
       }
       function handleMessage(message) {
@@ -933,7 +1039,16 @@
           if (next.op === "taskForm") {taskForm(next); return;}
           const responseRequestId = Number(next.requestId || 0);
           if (responseRequestId && responseRequestId < latestRequestId) return;
-          if (next.op === "snapshot") {
+          if (next.op === "toolResult") {
+            state.loading = false;
+            byId("footer").textContent = next.started ? "Opened terminal. Refresh when the command finishes." : "Cancelled";
+          } else if (next.op === "snapshot") {
+            if (state.context !== next.context || state.profile !== next.profile || state.project !== next.project) {
+              diagnosis = null;
+              byId("manage").close();
+            }
+            if (Array.isArray(next.checks)) diagnosis = {context:next.context,profile:next.profile,
+              checks:next.checks,time:new Date().toLocaleTimeString()};
             if (state.project !== text(next.project) || !next.trustRequired) trustDismissed = false;
             const reset = state.profile !== next.profile || state.project !== next.project || byId("profile").value !== "?";
             state = normalizeState(next);
@@ -982,6 +1097,11 @@
           document.querySelectorAll(".tab").forEach(button =>
             button.addEventListener("click", () => setTab(button.dataset.tab))
           );
+          byId("manage-close").onclick = () => byId("manage").close();
+          byId("module").onchange = () => {
+            if (state.loading) { byId("module").value = state.pinned; return; }
+            requestAction({op:"setModule",module:byId("module").value});
+          };
           byId("form-cancel").onclick = () => dialog.close();
           byId("profile").onchange = () => {
             const custom = byId("profile").value === "?";

@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   form.browse($("cwd"),true);
   const sessionId = "config-" + Date.now() + Math.random();
-  let config, timer, requestId = 0, inherited = "", readFields = null;
+  let catalogLoaded = false, config, timer, requestId = 0, inherited = "", readFields = null;
   const profile = () => form.selected($("env"),$("custom"));
   const task = () => $("task").value.trim();
   function error(message) {
@@ -18,11 +18,9 @@
         throw Error("Enter a Mise task name.");
       if (cwd.split(/[\\/]/).includes("..")) throw Error("Use a directory inside the project.");
       const opts = form.words($("options").value);
-      if (opts.some(v => (v.startsWith("--jobs=") && Number(v.slice(7))>65535) || !/^--(skip-tools|continue-on-error|verbose|quiet|raw|locked|jobs=[1-9]\d{0,4}|output=(prefix|interleave|keep-order|quiet))$/.test(v)))
+      if (opts.some(v => (v.startsWith("--jobs=") && Number(v.slice(7))>65535) || !/^--(force|skip-deps|skip-tools|continue-on-error|verbose|quiet|raw|locked|jobs=[1-9]\d{0,4}|output=(prefix|interleave|keep-order|quiet))$/.test(v)))
         throw Error("Unsupported Mise option. See the field tooltip for supported flags.");
-      if ($("force").checked) opts.push("--force");
-      if ($("skip").checked) opts.push("--skip-deps");
-      const args = form.validate(readFields && !$("manual").checked ? readFields() : form.words($("raw").value),true);
+      const args = form.validate(readFields ? readFields() : form.words($("raw").value),true);
       if (args.length + opts.length > 250) throw Error("Too many arguments.");
       const effective = env === "@" ? inherited : env;
       $("preview").textContent = form.preview(effective, cwd === config.projectRoot ? "" : cwd, opts, name, args);
@@ -48,14 +46,26 @@
     }
   }
   function mode() {
-    $("manualLabel").hidden = !readFields;
-    $("fields").hidden = !readFields || $("manual").checked;
-    $("rawLabel").hidden = !$("fields").hidden;
+    $("fields").hidden = !readFields;
+    $("rawLabel").hidden = !!readFields;
+  }
+  function environment(entries, status) {
+    $("env-summary").textContent = "Mise environment variables" +
+      (entries ? " (" + entries.length + ")" : " · " + status);
+    $("variables").replaceChildren(...(entries || []).map(({name,value}) => {
+      const row = document.createElement("div");
+      const key = document.createElement("span"), text = document.createElement("code");
+      key.textContent = name;
+      text.textContent = value;
+      row.append(key,text);
+      return row;
+    }));
   }
   function lookup(catalog, delay = 0) {
     clearTimeout(timer);
+    if (catalog) { catalogLoaded=false; environment(null,"Loading…"); }
     const id = ++requestId;
-    if (readFields && !$("manual").checked) $("raw").value = form.format(readFields(false));
+    if (readFields) $("raw").value = form.format(readFields(false));
     readFields = null;
     mode();
     timer = setTimeout(() => {
@@ -86,11 +96,8 @@
       opts = JSON.parse(next.params.miseOptions || "[]");
       if (!Array.isArray(opts) || !opts.every(v => typeof v === "string")) throw Error();
     } catch {error("Invalid saved Mise options."); return;}
-    $("force").checked = opts.includes("--force");
-    $("skip").checked = opts.includes("--skip-deps");
-    $("options").value = form.format(opts.filter(s => s!=="--force" && s!=="--skip-deps"));
+    $("options").value = form.format(opts);
     readFields = null;
-    $("manual").checked = false;
     update(false);
     lookup(true);
   }
@@ -98,9 +105,11 @@
     const msg = JSON.parse(raw);
     if (msg.sessionId !== sessionId || msg.requestId !== requestId) return;
     $("hint").textContent = msg.error || msg.warning || "";
+    if (msg.tasks || msg.error) environment(msg.environment,"Unavailable");
     if (msg.error) {error(msg.error); return;}
     inherited = msg.defaultProfile;
     if (msg.tasks) {
+      catalogLoaded=true;
       $("tasks").replaceChildren(...msg.tasks.map(name => new Option(name,name)));
       if ($("env").value !== "?") form.profiles($("env"),$("custom"),msg.profiles,$("env").value,inherited);
     }
@@ -112,16 +121,11 @@
     mode();
     update(false);
   });
-  for (const id of ["task","env","custom","cwd","options","raw","force","skip","debugger","manual"]) {
+  for (const id of ["task","env","custom","cwd","options","raw","debugger"]) {
     $(id).addEventListener("input", () => {
-      if (id === "manual") {
-        if ($("manual").checked) $("raw").value = form.format(readFields(false));
-        else lookup(false);
-        mode();
-      }
       if (["env","custom","task","cwd"].includes(id)) {
-        if (id==="task") {readFields=null; $("manual").checked=false;}
-        lookup(id!=="task",250);
+        if (id==="task") readFields=null;
+        lookup(id!=="task" || !catalogLoaded,250);
       }
       update();
     });

@@ -146,3 +146,97 @@ const MiseForm = (() => {
   }
   return {browse,words,format,preview,profiles,selected,parameters,validate};
 })();
+
+// WebKit's native popup ignores the IDE palette. Keep the select as the form
+// control and render its open list inside the themed plugin frame.
+if (typeof document !== "undefined" && document.addEventListener) {
+  let popup;
+  function openOptions(select) {
+    if (!select.options.length) return;
+    const menu = document.createElement("div");
+    menu.className = "mise-options";
+    menu.id = "mise-options";
+    menu.setAttribute("role","listbox");
+    let active = Math.max(0,select.selectedIndex);
+    function highlight(index) {
+      const row = menu.children[index];
+      if (!row) return;
+      menu.children[active]?.classList.remove("active");
+      active = index;
+      row.classList.add("active");
+      select.setAttribute("aria-activedescendant",row.id);
+      row.scrollIntoView({block:"nearest"});
+    }
+    function close() {
+      observer.disconnect();
+      menu.remove();
+      select.removeAttribute("aria-activedescendant");
+      select.removeAttribute("aria-controls");
+      select.setAttribute("aria-expanded","false");
+      select.removeEventListener("blur",close);
+      popup = null;
+    }
+    function choose(index) {
+      close();
+      if (select.selectedIndex === index) return;
+      select.selectedIndex = index;
+      select.dispatchEvent(new Event("input",{bubbles:true}));
+      select.dispatchEvent(new Event("change",{bubbles:true}));
+    }
+    for (const option of select.options) {
+      const row = document.createElement("div"), index = option.index;
+      row.id = menu.id + "-" + index;
+      row.setAttribute("role","option");
+      row.setAttribute("aria-selected",String(option.selected));
+      row.textContent = option.text;
+      row.onmousemove = () => highlight(index);
+      row.onclick = () => choose(index);
+      menu.append(row);
+    }
+    menu.onmousedown = e => e.preventDefault();
+    const observer = new MutationObserver(close);
+    observer.observe(select,{childList:true});
+    select.focus();
+    select.setAttribute("aria-controls",menu.id);
+    select.setAttribute("aria-expanded","true");
+    select.addEventListener("blur",close);
+    const box = select.getBoundingClientRect();
+    const below = innerHeight - box.bottom, above = box.top;
+    const up = below < Math.min(180,menu.childElementCount * 28 + 8) && above > below;
+    Object.assign(menu.style,{left:box.left+"px",minWidth:box.width+"px",
+      width:"max-content",maxWidth:Math.min(innerWidth-8,Math.max(box.width,360))+"px",
+      maxHeight:Math.min(280,(up ? above : below)-5)+"px",
+      [up ? "bottom" : "top"]:(up ? innerHeight-box.top+2 : box.bottom+2)+"px"});
+    (select.closest("dialog") || document.body).append(menu);
+    if (box.left + menu.offsetWidth > innerWidth) menu.style.left = Math.max(4,box.right-menu.offsetWidth)+"px";
+    popup = {select,menu,close,key(key) {
+      if (key === "Enter" || key === " ") choose(active);
+      else if (key === "Escape") close();
+      else if (key === "ArrowDown") highlight(active+1);
+      else if (key === "ArrowUp") highlight(active-1);
+      else if (key === "Home") highlight(0);
+      else if (key === "End") highlight(menu.childElementCount-1);
+      else return false;
+      return true;
+    }};
+    highlight(active);
+  }
+  document.addEventListener("mousedown",e => {
+    if (popup?.menu.contains(e.target)) return;
+    const same = popup?.select === e.target;
+    popup?.close();
+    if (e.button !== 0 || !e.target.matches("select:enabled")) return;
+    e.preventDefault();
+    if (!same) openOptions(e.target);
+  },true);
+  document.addEventListener("keydown",e => {
+    if (popup && popup.key(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (!popup && e.target.matches("select:enabled") &&
+        (["Enter"," ","F4"].includes(e.key) || (e.altKey && e.key==="ArrowDown"))) {
+      e.preventDefault();
+      openOptions(e.target);
+    } else if (popup && e.key !== "Shift") popup.close();
+  },true);
+}

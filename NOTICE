@@ -7,15 +7,14 @@ https://github.com/134130/intellij-mise
 intellij-mise is Copyright 2024 134130 (JiHwan Oh) and is licensed under
 the Apache License, Version 2.0.
 
-The Mise logo geometry in icons/mise.svg is from the official Mise project:
+The Mise logo geometry in icons/mise*.svg is from the official Mise project:
 https://github.com/jdx/mise
 
 Copyright (c) 2025 Jeff Dickey
 Licensed under the MIT License.
 
-icons/mise.svg keeps the official path geometry and adds an inner
-currentColor fill so OpenIDEA's external-icon extraction preserves the logo
-in both light and dark themes.
+The SVGs preserve the official paths and apply light and dark theme tints
+or the tool window's current foreground color.
 
 MIT License
 

@@ -7,6 +7,11 @@
   :root { color-scheme:light dark; font:13px var(--openidea-font-ui,system-ui); color:var(--openidea-fg); }
   body { margin:6px; overflow-x:hidden; }
   main { padding-right:6px; }
+  details { min-width:0; }
+  summary { cursor:pointer; color:var(--openidea-fg); }
+  #variables { max-height:140px; overflow:auto; margin:6px 0; user-select:text; }
+  #variables div { display:grid; grid-template-columns:minmax(96px,26%) 1fr; gap:10px; padding:4px 0; border-bottom:1px solid var(--openidea-border); overflow-wrap:anywhere; }
+  #variables code { white-space:pre; min-width:0; overflow-x:auto; }
   #fields:not(:empty) { border-left:2px solid var(--openidea-accent); padding-left:8px; }
 </style>
 <main class="parameters">
@@ -15,14 +20,14 @@
   <label>Environment <span><select id="env"></select><input hidden id="custom" placeholder="dev or test,local"></span></label>
   <label>Working directory <input id="cwd" placeholder="$PROJECT_DIR$"></label>
   <label>Debugger <select id="debugger"><option value="auto">Auto · use task rules</option><option value="java">Java · require JDWP injection</option><option value="disabled">Disabled</option></select></label>
-  <div class="inline">
-    <label><input type="checkbox" id="force">Force execution</label>
-    <label><input type="checkbox" id="skip">Skip dependencies</label>
-    <label id="manualLabel" hidden><input type="checkbox" id="manual">Manual arguments</label>
-  </div>
-  <label>Mise options <input id="options" autocomplete="off" placeholder="--jobs=4 --verbose" title="--jobs=N, --output=prefix|interleave|keep-order, --verbose, --quiet, --skip-tools, --continue-on-error, --raw, --locked"></label>
+  <label>Mise options <input id="options" autocomplete="off" placeholder="--jobs=4 --verbose" title="--force, --skip-deps, --jobs=N, --output=prefix|interleave|keep-order, --verbose, --quiet, --skip-tools, --continue-on-error, --raw, --locked"></label>
   <div class="parameters" id="fields"></div>
   <label id="rawLabel">Task arguments <input id="raw" autocomplete="off" placeholder='--port 8080 "two words"'></label>
+  <details id="environment">
+    <summary id="env-summary">Mise environment variables</summary>
+    <div id="variables"></div>
+    <small>From mise env for this directory and profile. The IDE field below stores explicit overrides.</small>
+  </details>
   <small id="hint"></small>
   <div role="alert" id="error"></div>
   <div class="path"><output id="preview"></output><button id="copy" type="button">Copy</button></div>

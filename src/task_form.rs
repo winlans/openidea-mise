@@ -89,8 +89,13 @@ fn fields(text: &str) -> Result<Vec<Value>, Error> {
     Ok(fields)
 }
 
-fn describe(ctx: &Invocation, view: &str, req: &Value) -> Result<Value, Error> {
-    let (project, root, active) = OpenideaMise::root_and_context(ctx)?;
+fn describe(
+    ctx: &Invocation,
+    view: &str,
+    req: &Value,
+    plugin: &OpenideaMise,
+) -> Result<Value, Error> {
+    let (project, root, active) = plugin.view_context(ctx)?;
     let default = profile::selected(&root);
     let (dir, env) = if view == VIEW {
         (
@@ -103,6 +108,24 @@ fn describe(ctx: &Invocation, view: &str, req: &Value) -> Result<Value, Error> {
     profile::validate(env)?;
     let mut reply = json!({"profile":env,"defaultProfile":default,"context":dir});
     if view == VIEW && req["catalog"] == true {
+        // Preview only. Never copy resolved variables into saved IDE overrides.
+        if let Ok(entries) = mise::query(&project, &dir, env, &["env", "--json"])
+            .and_then(|text| model::parse_environment(&text))
+        {
+            reply["environment"] = Value::Array(
+                entries
+                    .into_iter()
+                    .map(|entry| {
+                        let value = if entry.sensitive {
+                            "••••••••".into()
+                        } else {
+                            entry.value
+                        };
+                        json!({"name":entry.name,"value":value})
+                    })
+                    .collect(),
+            );
+        }
         reply["profiles"] = json!(profile::choices(&project, &dir));
         let text =
             mise::query(&project, &dir, env, &["tasks", "ls", "--json"]).map_err(Error::Failed)?;
@@ -134,7 +157,12 @@ fn describe(ctx: &Invocation, view: &str, req: &Value) -> Result<Value, Error> {
     Ok(reply)
 }
 
-pub fn reply(ctx: &Invocation, view: &str, req: &Value) -> Result<(), Error> {
+pub fn reply(
+    ctx: &Invocation,
+    view: &str,
+    req: &Value,
+    plugin: &OpenideaMise,
+) -> Result<(), Error> {
     if req["op"] == "pickPath" {
         let picked = if req["directory"] == true {
             let (_, root) = OpenideaMise::root(ctx)?;
@@ -159,7 +187,8 @@ pub fn reply(ctx: &Invocation, view: &str, req: &Value) -> Result<(), Error> {
     if req["op"] != "taskForm" {
         return Ok(());
     }
-    let mut data = describe(ctx, view, req).unwrap_or_else(|e| json!({"error":e.to_string()}));
+    let mut data =
+        describe(ctx, view, req, plugin).unwrap_or_else(|e| json!({"error":e.to_string()}));
     data["op"] = json!("taskForm");
     let routed = crate::with_routing(
         data,
@@ -214,7 +243,9 @@ mod tests {
         profile::set("/p", "dev").unwrap();
         host.on_process("mise", |args, _| {
             assert_eq!(&args[..4], ["-E", "test", "-C", "/p/api"]);
-            let stdout = if args[5] == "ls" {
+            let stdout = if args[4] == "env" {
+                r#"{"DEMO_PROFILE":"test","API_TOKEN":"private"}"#
+            } else if args[5] == "ls" {
                 r#"[{"name":"serve","run":["private"]}]"#
             } else {
                 assert_eq!(&args[4..], ["tasks", "info", "serve", "--json"]);
@@ -226,11 +257,15 @@ mod tests {
                 stderr: String::new(),
             })
         });
-        reply(&host.invocation(),VIEW,&json!({"op":"taskForm","task":"serve","catalog":true,"profile":"test","cwd":"api","sessionId":"frame","requestId":7})).unwrap();
+        reply(&host.invocation(),VIEW,&json!({"op":"taskForm","task":"serve","catalog":true,"profile":"test","cwd":"api","sessionId":"frame","requestId":7}),&OpenideaMise::default()).unwrap();
         let (view, text) = &host.view_messages()[0];
         assert_eq!(view, VIEW);
         let message: Value = serde_json::from_str(text).unwrap();
         assert_eq!(message["defaultProfile"], "dev");
+        assert_eq!(
+            message["environment"],
+            json!([{"name":"API_TOKEN","value":"••••••••"},{"name":"DEMO_PROFILE","value":"test"}])
+        );
         assert_eq!(message["tasks"], json!(["serve"]));
         assert_eq!(message["sessionId"], "frame");
         assert_eq!(message["requestId"], 7);

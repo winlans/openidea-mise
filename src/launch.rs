@@ -72,10 +72,7 @@ pub fn prepare(ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Er
             && request["debugAdapter"]
                 .as_str()
                 .is_none_or(|s| s.is_empty() || s == "java-debug")
-            && !crate::debug_task_rules()
-                .iter()
-                .rev()
-                .find(|r| r.task == *name)
+            && !crate::debug_rule(&crate::debug_task_rules(), &root, &dir, name)
                 .is_some_and(|r| r.debugger != "auto");
         if (automatic || debugger == "java") && !extra.iter().any(|a| a == ":::") {
             let text = mise::query(&project, &dir, &env, &["tasks", "ls", "--json"])
@@ -330,6 +327,31 @@ mod tests {
     }
 
     #[test]
+    fn gradle_boot_run_with_heap_options_prepares_debugger() {
+        let host = MockHost::install().with_capabilities(&["project.read", "process:mise"]);
+        host.set_project_root(Some("/project"));
+        host.on_process("mise", |args, _| {
+            assert_eq!(args, ["tasks", "ls", "--json"]);
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout: json!([{"name":"dev","run":["./gradlew --console=plain bootRun"],
+                    "env":["JAVA_TOOL_OPTIONS=-Xms128m -Xmx512m"]}])
+                .to_string(),
+                stderr: String::new(),
+            })
+        });
+        let request =
+            json!({"mode":"debug","command":"mise","args":["run","dev"],"cwd":"/project"});
+        let patch = prepare(&host.invocation(), Some(&request.to_string()))
+            .unwrap()
+            .expect("Gradle bootRun needs a JDWP launch patch");
+        let value: Value = serde_json::from_str(&patch).unwrap();
+        assert_eq!(value["args"], json!(["run", "dev", "--debug-jvm"]));
+        assert_eq!(value["javaDebug"]["host"], "127.0.0.1");
+        assert!(value.get("env").is_none());
+    }
+
+    #[test]
     fn leaves_manual_agents_and_ambiguous_tasks_alone() {
         for command in [
             "java -version",
@@ -348,6 +370,8 @@ mod tests {
             {"name":"build","depends":["compile"],"run":["java Demo"]},
             {"name":"two","run":["javac Demo.java","java Demo"]},
             {"name":"env","env":["JAVA_TOOL_OPTIONS=-Dtest=1"],"run":["java Demo"]},
+            {"name":"agent","env":["JAVA_TOOL_OPTIONS=-Xmx512m -agentlib:jdwp=server=y"],"run":["./gradlew bootRun"]},
+            {"name":"dynamic","env":["JAVA_TOOL_OPTIONS=-Xmx512m $OPTIONS"],"run":["./gradlew bootRun"]},
             {"name":"custom","usage":"arg <name>","run":["mvn spring-boot:run"]}
         ]"#,
         )

@@ -1,13 +1,16 @@
+mod doctor;
 mod graph;
 mod java_sdk;
 mod launch;
 mod migration;
 mod mise;
 mod model;
+mod modules;
 mod profile;
 mod state;
 mod task_form;
 mod toml_support;
+mod toolchain;
 
 use crate::model::{MiseTask, Snapshot, task_configuration_id};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
@@ -23,6 +26,7 @@ const VIEW: &str = "mise";
 #[derive(Default)]
 pub struct OpenideaMise {
     snapshots: BTreeMap<String, Snapshot>,
+    pinned: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +36,12 @@ struct DebugTaskRule {
     debugger: String,
     #[serde(default)]
     command_contains: String,
+}
+
+enum SnapshotMode {
+    Cached,
+    Refresh,
+    Doctor,
 }
 
 impl OpenideaMise {
@@ -55,6 +65,17 @@ impl OpenideaMise {
             root.clone()
         };
         Ok((project, root, context))
+    }
+
+    fn view_context(
+        &self,
+        ctx: &Invocation,
+    ) -> Result<(openidea_plugin::Project, String, String), Error> {
+        let (project, root, mut dir) = Self::root_and_context(ctx)?;
+        if let Some(pin) = self.pinned.get(&root) {
+            dir = pin.clone();
+        }
+        Ok((project, root, dir))
     }
 
     fn snapshot(&mut self, root: &str, context: &str) -> Snapshot {
@@ -109,6 +130,7 @@ impl OpenideaMise {
         project: &openidea_plugin::Project,
         root: &str,
         context: &str,
+        files: &[String],
     ) -> Snapshot {
         let mut snapshot = self.snapshot(root, context);
         snapshot.project = root.to_owned();
@@ -163,7 +185,7 @@ impl OpenideaMise {
         if let Err(error) = state::save(&snapshot) {
             snapshot.errors.push(format!("Cache: {error}"));
         }
-        if let Err(error) = configure_file_icons(project, &snapshot)
+        if let Err(error) = configure_file_icons(project, &snapshot, files)
             && !matches!(error, Error::Denied(_))
         {
             snapshot.errors.push(format!("File icons: {error}"));
@@ -173,27 +195,45 @@ impl OpenideaMise {
         snapshot
     }
 
+    #[cfg(test)]
     fn refresh(&mut self, ctx: &Invocation) -> Result<Snapshot, Error> {
-        let (project, root, context) = Self::root_and_context(ctx)?;
-        Ok(self.refresh_context(&project, &root, &context))
+        let (project, root, context) = self.view_context(ctx)?;
+        Ok(self.refresh_context(&project, &root, &context, &modules::files(&project)))
     }
 
     fn post_snapshot(
         &mut self,
         ctx: &Invocation,
-        refresh: bool,
+        mode: SnapshotMode,
         session_id: Option<&str>,
         request_id: Option<u64>,
     ) -> Result<(), Error> {
-        let (project, root, context) = Self::root_and_context(ctx)?;
-        let snapshot = if refresh {
-            self.refresh(ctx)?
+        let (project, root, mut context) = self.view_context(ctx)?;
+        let refresh = !matches!(mode, SnapshotMode::Cached);
+        let files = refresh.then(|| modules::files(&project));
+        let modules = files.as_ref().map(|paths| modules::discover(paths, &root));
+        if let Some(dirs) = &modules
+            && self
+                .pinned
+                .get(&root)
+                .is_some_and(|d| d != &root && !dirs.contains(d))
+        {
+            self.pinned.remove(&root);
+            context = Self::root_and_context(ctx)?.2;
+        }
+        let snapshot = if let Some(files) = files {
+            self.refresh_context(&project, &root, &context, &files)
         } else {
             self.snapshot(&root, &context)
         };
         let mut message = snapshot_message(&snapshot, session_id, request_id);
         message["profile"] = json!(profile::selected(&root));
-        if refresh {
+        if matches!(mode, SnapshotMode::Doctor) {
+            message["checks"] = doctor::report(&project, &snapshot);
+        }
+        message["pinned"] = json!(self.pinned.get(&root));
+        if let Some(dirs) = modules {
+            message["modules"] = json!(dirs);
             message["profiles"] = json!(profile::choices(&project, &context));
         }
         host::post_view_message(VIEW, &message.to_string())
@@ -205,9 +245,9 @@ impl OpenideaMise {
         session_id: Option<&str>,
         request_id: Option<u64>,
     ) -> Result<(), Error> {
-        let (project, _, context) = Self::root_and_context(ctx)?;
+        let (project, _, context) = self.view_context(ctx)?;
         mise::trust(&project, &context).map_err(Error::Failed)?;
-        self.post_snapshot(ctx, true, session_id, request_id)
+        self.post_snapshot(ctx, SnapshotMode::Refresh, session_id, request_id)
     }
 
     fn run_task(
@@ -250,8 +290,9 @@ impl OpenideaMise {
                 validate_task_name(name)?.to_owned()
             }
         };
-        if same_path(root, context) {
-            let configuration = task_configuration_id(&task_name);
+        if same_path(root, context) || self.pinned.get(root).is_some_and(|p| same_path(p, context))
+        {
+            let configuration = modules::id(root, context, &task_name);
             match host::start_run(&configuration, extra, false) {
                 Ok(operation) => return Ok(Some(operation)),
                 Err(run_error) => {
@@ -282,7 +323,7 @@ impl OpenideaMise {
         }
         args.extend(["run".into(), task_name.into()]);
         args.extend_from_slice(extra);
-        host::open_terminal(&format!("Mise: {task_name}"), "mise", &args).map_err(
+        mise::terminal(&format!("Mise: {task_name}"), &args).map_err(
             |terminal_error| {
                 Error::Failed(match run_error {
                     Some(run_error) => format!(
@@ -375,7 +416,7 @@ impl Plugin for OpenideaMise {
                 Ok(None)
             }
             "refresh" => {
-                self.post_snapshot(ctx, true, None, None)?;
+                self.post_snapshot(ctx, SnapshotMode::Refresh, None, None)?;
                 host::reveal_view(VIEW)?;
                 Ok(None)
             }
@@ -438,6 +479,11 @@ impl Plugin for OpenideaMise {
                     if let Ok(keys) = serde_json::from_str::<Vec<String>>(data) {
                         settings_changed |= keys.iter().any(|key| key == "syncJavaSdk");
                         refresh_debuggers |= keys.iter().any(|key| key == "debugTaskRules");
+                        if keys.iter().any(|key| key == "discoverModules") {
+                            self.pinned.clear();
+                            refresh_debuggers = true;
+                            self.post_invalidation(ctx, true);
+                        }
                     }
                 }
                 _ => {}
@@ -468,7 +514,7 @@ impl OpenideaMise {
             return;
         };
         let snapshot = self.snapshot(&root, &root);
-        let _ = configure_file_icons(&project, &snapshot);
+        let _ = configure_file_icons(&project, &snapshot, &modules::files(&project));
     }
 }
 
@@ -499,9 +545,40 @@ impl Views for OpenideaMise {
                 if view == task_form::VIEW
                     || matches!(value["op"].as_str(), Some("taskForm" | "pickPath"))
                 {
-                    return task_form::reply(ctx, view, &value);
+                    return task_form::reply(ctx, view, &value, self);
                 }
                 match value.get("op").and_then(Value::as_str) {
+                    Some("setModule") => {
+                        let result = (|| {
+                            let (project, root) = Self::root(ctx)?;
+                            let dir = value["module"]
+                                .as_str()
+                                .ok_or_else(|| Error::Invalid("Missing module".into()))?;
+                            if dir.is_empty() {
+                                self.pinned.remove(&root);
+                            } else if dir == root
+                                || modules::discover(&modules::files(&project), &root).contains(dir)
+                            {
+                                self.pinned.insert(root, dir.to_owned());
+                            } else {
+                                return Err(Error::Invalid(
+                                    "Unknown module. Refresh the project.".into(),
+                                ));
+                            }
+                            self.post_snapshot(ctx, SnapshotMode::Refresh, session_id, request_id)
+                        })();
+                        result.or_else(|e| post_error(&e.to_string(), session_id, request_id))
+                    }
+                    Some("manageTool") => {
+                        let result = self.view_context(ctx).and_then(|(project, root, dir)| {
+                            let started = toolchain::execute(&project, &root, &dir, &value)?;
+                            Ok(json!({"op":"toolResult","started":started}))
+                        });
+                        match result {
+                            Ok(reply) => post_message(reply, session_id, request_id),
+                            Err(e) => post_error(&e.to_string(), session_id, request_id),
+                        }
+                    }
                     Some("setProfile") => {
                         let result = (|| {
                             let (project, root) = Self::root(ctx)?;
@@ -511,13 +588,17 @@ impl Views for OpenideaMise {
                             profile::set(&root, name)?;
                             self.invalidate(ctx);
                             let _ = host::refresh_run_configurations(Some(&project));
-                            self.post_snapshot(ctx, true, session_id, request_id)
+                            self.post_snapshot(ctx, SnapshotMode::Refresh, session_id, request_id)
                         })();
                         result.or_else(|e| post_error(&e.to_string(), session_id, request_id))
                     }
-                    Some(operation @ ("ready" | "refresh" | "sync")) => {
-                        let refresh = operation != "sync";
-                        match self.post_snapshot(ctx, refresh, session_id, request_id) {
+                    Some(operation @ ("ready" | "refresh" | "sync" | "doctor")) => {
+                        let mode = match operation {
+                            "sync" => SnapshotMode::Cached,
+                            "doctor" => SnapshotMode::Doctor,
+                            _ => SnapshotMode::Refresh,
+                        };
+                        match self.post_snapshot(ctx, mode, session_id, request_id) {
                             Ok(()) => Ok(()),
                             Err(error) => post_error(&error.to_string(), session_id, request_id),
                         }
@@ -529,7 +610,7 @@ impl Views for OpenideaMise {
                     Some("runTask") => {
                         let name = value.get("task").and_then(Value::as_str);
                         let result = (|| {
-                            let (_, root, context) = Self::root_and_context(ctx)?;
+                            let (_, root, context) = self.view_context(ctx)?;
                             if value.get("context").is_some_and(|c| c != &context)
                                 || value
                                     .get("profile")
@@ -568,7 +649,7 @@ impl Views for OpenideaMise {
                         let Some(name) = value.get("name").and_then(Value::as_str) else {
                             return Ok(());
                         };
-                        let (_, root, context) = Self::root_and_context(ctx)?;
+                        let (_, root, context) = self.view_context(ctx)?;
                         let snapshot = self.snapshot(&root, &context);
                         let Some(entry) =
                             snapshot.environment.iter().find(|entry| entry.name == name)
@@ -596,11 +677,10 @@ impl Views for OpenideaMise {
 impl LaunchConfigurations for OpenideaMise {
     fn launch_configurations(&mut self, project_root: &str) -> Vec<PluginLaunchConfiguration> {
         let snapshot = self.snapshot_for_run_configurations(project_root);
-        snapshot
-            .tasks
-            .iter()
-            .map(|task| launch_configuration(project_root, task))
-            .collect()
+        if snapshot.trust_required {
+            return Vec::new();
+        }
+        modules::configurations(project_root, &snapshot.tasks)
     }
 }
 
@@ -610,11 +690,9 @@ impl LaunchConfigurations for OpenideaMise {
 /// tasks without losing them from the Run selector.
 impl RunConfigurations for OpenideaMise {
     fn configurations(&mut self, project_root: &str) -> Vec<PluginRunConfiguration> {
-        let snapshot = self.snapshot_for_run_configurations(project_root);
-        snapshot
-            .tasks
-            .iter()
-            .map(|task| launch_configuration(project_root, task).config)
+        self.launch_configurations(project_root)
+            .into_iter()
+            .map(|launch| launch.config)
             .collect()
     }
 }
@@ -641,7 +719,11 @@ fn launch_configuration(project_root: &str, task: &MiseTask) -> PluginLaunchConf
 fn load_tasks(project: &openidea_plugin::Project, context: &str) -> Result<Vec<MiseTask>, String> {
     let mut tasks = mise::tasks(project, context)?;
     infer_package_script_debuggers(project, context, &mut tasks);
-    apply_debug_task_rules(&mut tasks);
+    apply_debug_task_rules(
+        &mut tasks,
+        &project.root().map_err(|e| e.to_string())?,
+        context,
+    );
     Ok(tasks)
 }
 
@@ -845,10 +927,25 @@ fn debug_task_rules() -> Vec<DebugTaskRule> {
         .unwrap_or_default()
 }
 
-fn apply_debug_task_rules(tasks: &mut [MiseTask]) {
+fn debug_rule<'a>(
+    rules: &'a [DebugTaskRule],
+    root: &str,
+    dir: &str,
+    name: &str,
+) -> Option<&'a DebugTaskRule> {
+    let find = |key: &str| rules.iter().rev().find(|r| r.task == key);
+    if !same_path(root, dir)
+        && let Some(rule) = find(&format!("{}:{name}", modules::relative(root, dir)))
+    {
+        return Some(rule);
+    }
+    find(name)
+}
+
+fn apply_debug_task_rules(tasks: &mut [MiseTask], root: &str, dir: &str) {
     let rules = debug_task_rules();
     for task in tasks {
-        let Some(rule) = rules.iter().rev().find(|rule| rule.task == task.name) else {
+        let Some(rule) = debug_rule(&rules, root, dir, &task.name) else {
             continue;
         };
         match rule.debugger.as_str() {
@@ -931,6 +1028,7 @@ const FILE_TASK_DIRECTORIES: [&str; 5] = [
 fn configure_file_icons(
     project: &openidea_plugin::Project,
     snapshot: &Snapshot,
+    files: &[String],
 ) -> Result<(), Error> {
     let root = project.root()?;
     let mut configs: BTreeMap<String, String> = BTreeMap::new();
@@ -940,21 +1038,21 @@ fn configure_file_icons(
         }
     }
     let mut tasks: BTreeMap<String, String> = BTreeMap::new();
-    for path in project.find_files("**/*", 10_000).unwrap_or_default() {
-        if is_config_path(&path) || is_mise_marker_path(&path) {
+    for path in files {
+        if is_config_path(path) || is_mise_marker_path(path) {
             configs.insert(path.clone(), "mise-config".into());
         }
-        if is_file_task_path(&path) {
-            if let Some(directory_path) = file_task_directory(&path) {
+        if is_file_task_path(path) {
+            if let Some(directory_path) = file_task_directory(path) {
                 tasks.insert(directory_path, "mise-task".into());
             }
-            tasks.insert(path, "mise-task".into());
+            tasks.insert(path.clone(), "mise-task".into());
         }
     }
     for directory in FILE_TASK_DIRECTORIES {
         let path = format!("{}/{}", root.trim_end_matches(['/', '\\']), directory);
         if project.exists(&path).unwrap_or(false) {
-            tasks.insert(path, "mise-task".into());
+            tasks.insert(path.clone(), "mise-task".into());
         }
     }
     for task in &snapshot.tasks {
@@ -1380,7 +1478,7 @@ mod tests {
             ..Default::default()
         };
 
-        configure_file_icons(&project, &snapshot).unwrap();
+        configure_file_icons(&project, &snapshot, &modules::files(&project)).unwrap();
 
         let icons = host.file_icons();
         assert_eq!(
@@ -1536,7 +1634,7 @@ mod tests {
             {"name":"client","run":["java -agentlib:jdwp=transport=dt_socket,server=n,address=127.0.0.1:5005 Demo"]}
         ]"#).unwrap();
         assert!(tasks[0].debug_kind.is_none());
-        apply_debug_task_rules(&mut tasks);
+        apply_debug_task_rules(&mut tasks, "/project", "/project");
         let launch = launch_configuration("/project", &tasks[0]);
         assert_eq!(launch.config.program, "mise");
         assert_eq!(launch.config.args, ["run", "boot"]);
@@ -1582,7 +1680,7 @@ mod tests {
             },
         ];
 
-        apply_debug_task_rules(&mut tasks);
+        apply_debug_task_rules(&mut tasks, "/project", "/project");
 
         assert_eq!(tasks[0].debug_kind.as_deref(), Some("node"));
         assert_eq!(tasks[0].debug_command_contains.as_deref(), Some("vite"));
@@ -1805,7 +1903,7 @@ mod tests {
     fn packaged_web_view_has_no_duplicate_mise_heading() {
         const PAGE: &str = include_str!("../web/index.html");
         const MANIFEST: &str = include_str!("../plugin.toml");
-        const ICON: &str = include_str!("../icons/mise.svg");
+        const ICON: &str = include_str!("../icons/mise-view.svg");
         const SETTINGS: &str = include_str!("../settings.schema.json");
 
         assert!(PAGE.contains("<!doctype html>"));
@@ -1818,7 +1916,8 @@ mod tests {
         assert!(PAGE.contains("scrollbar-color: var(--openidea-border) transparent"));
         assert!(PAGE.contains(r#"requestSnapshot("trust", true)"#));
         assert!(PAGE.contains("Mise configuration has unsaved changes"));
-        assert!(!PAGE.contains("Debug"));
+        assert!(!PAGE.contains("debugTask"));
+        assert!(MANIFEST.contains(r#"iconDark = "icons/mise.svg""#));
         assert!(PAGE.contains("Cancel"));
         assert!(PAGE.contains(r#"id="refresh""#));
         assert!(PAGE.contains("toolSourceInfo"));
@@ -1832,9 +1931,9 @@ mod tests {
         assert!(
             MANIFEST.contains(r#"kinds = ["completion", "code-actions", "definition", "hover"]"#)
         );
-        assert!(ICON.contains(r##"fill="#CACCD2""##));
-        assert!(ICON.contains(r##"stroke="#CACCD2""##));
-        assert!(!ICON.contains("data-themed"));
+        assert!(ICON.contains(r##"fill="currentColor""##));
+        assert!(ICON.contains(r##"stroke="currentColor""##));
+        assert!(MANIFEST.contains(r#"icon = "icons/mise-view.svg""#));
         let settings: Value = serde_json::from_str(SETTINGS).unwrap();
         assert!(settings["properties"].get("registerRunTarget").is_none());
         assert_eq!(
@@ -1972,5 +2071,73 @@ mod tests {
                 .iter()
                 .all(|error| error.contains("permission to run mise"))
         );
+    }
+    #[test]
+    fn module_selection_routes_run_and_doctor_and_rejects_stale_actions() {
+        let host = host_with_mise();
+        host.add_file("api/mise.toml", "");
+        host.on_process("mise",|args,_|{
+            let dir=if args[0]=="-C" {args[1].as_str()} else {"/project"};
+            let stdout=match args[if args[0]=="-C" {2}else{0}].as_str(){
+                "tasks"=>json!([{"name":"dev","source":format!("{dir}/mise.toml"),"run":["node dev.js"]}]),
+                "ls"=>json!({"node":[{"version":"22","installed":false,"source":{"path":"/project/api/mise.toml"}}]}),
+                "env"=>json!({"API_KEY":"secret"}),
+                "config"=>json!([]),
+                "doctor"=>{assert_eq!(dir,"/project/api");json!({"version":"1.0","env_vars":{"OTHER":"secret"}})},
+                _=>panic!("unexpected query")
+            };
+            Ok(ProcessOutput{status:Some(0),stdout:stdout.to_string(),stderr:String::new()})
+        });
+        host.set_setting(
+            "debugTaskRules",
+            r#"[{"task":"api:dev","debugger":"auto"},{"task":"dev","debugger":"disabled"}]"#,
+        );
+        let mut plugin = OpenideaMise::default();
+        let configs = plugin.launch_configurations("/project");
+        assert!(configs[0].debugger.is_none());
+        assert!(configs[1].debugger.is_some());
+        host.set_run_configurations(configs.into_iter().map(|c| c.config).collect());
+        let mut send = |msg: Value| -> Value {
+            plugin
+                .handle(
+                    VIEW,
+                    ViewEvent::Message(msg.to_string()),
+                    &host.invocation(),
+                )
+                .unwrap();
+            serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap()
+        };
+        assert_eq!(
+            send(json!({"op":"setModule","module":"/other"}))["op"],
+            "error"
+        );
+        assert_eq!(
+            send(json!({"op":"setModule","module":"/project/api"}))["context"],
+            "/project/api"
+        );
+        let report = send(json!({"op":"doctor"}));
+        assert_eq!(report["op"], "snapshot");
+        assert_eq!(report["tools"][0]["version"], "22");
+        assert!(
+            report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["name"] == "Toolchain" && r["status"] == "warn")
+        );
+        assert!(!report.to_string().contains("secret"));
+        let run = json!({"op":"runTask","task":"dev","context":"/project/api","profile":""});
+        assert_eq!(send(run.clone())["op"], "runStarted");
+        assert_eq!(
+            host.configuration_runs()[0].1,
+            modules::id("/project", "/project/api", "dev")
+        );
+        assert_eq!(
+            send(json!({"op":"setModule","module":""}))["context"],
+            "/project"
+        );
+        assert_eq!(send(run)["op"], "error");
+        assert_eq!(host.configuration_runs().len(), 1);
+        assert!(host.terminals().is_empty());
     }
 }

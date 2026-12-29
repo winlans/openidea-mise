@@ -16,3 +16,34 @@
 .parameters :empty:is(small,div,output), .parameters [hidden], .profile-picker [hidden] { display:none; }
 .parameters .path { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px; align-items:center; }
 .parameters input,.parameters select,.parameters button { box-sizing:border-box; }
+
+/* WebKit gives native selects extra block padding even with an explicit font. */
+.parameters :is(input:not([type=checkbox]),select,button),
+.profile-picker :is(select,input,button), .tabs .refresh {
+  box-sizing:border-box; height:2.15em; min-height:0; padding-block:0;
+  font:inherit; line-height:normal;
+}
+.parameters select, .profile-picker select {
+  appearance:none; padding-right:26px;
+  background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),
+                   linear-gradient(135deg,currentColor 50%,transparent 50%);
+  background-position:right 13px center,right 8px center;
+  background-size:5px 5px; background-repeat:no-repeat;
+}
+.parameters select:focus, .profile-picker select:focus {
+  outline:none; border-color:var(--openidea-focus-ring);
+  box-shadow:0 0 0 1px var(--openidea-focus-ring);
+}
+.mise-options {
+  position:fixed; z-index:1000; box-sizing:border-box; overflow:auto;
+  background:var(--openidea-bg-elevated); color:var(--openidea-fg);
+  padding:3px; border:1px solid var(--openidea-border); border-radius:6px;
+  box-shadow:0 3px 12px #0003; font:inherit; cursor:default;
+}
+.mise-options [role=option] {
+  display:flex; align-items:center; min-height:var(--openidea-list-row-height,24px);
+  padding:0 7px; gap:6px; overflow-wrap:anywhere; border-radius:4px;
+}
+.mise-options [role=option]::before { content:""; width:1em; flex:none; }
+.mise-options [aria-selected=true]::before { content:"✓"; }
+.mise-options .active { background:var(--openidea-bg-selected); }

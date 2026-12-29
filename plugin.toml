@@ -7,7 +7,8 @@ homepage = "https://github.com/winlans/openidea-mise"
 license = "Apache-2.0"
 change-notes = "0.2.0 — keep legacy Run Configurations alongside Launch Configurations, add task debugging metadata, improve hierarchy-aware tools and editor support."
 categories = ["tools"]
-icon = "icons/mise.svg"
+icon = "icons/mise-light.svg"
+icon-dark = "icons/mise.svg"
 engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = [
@@ -52,6 +53,8 @@ hidden = true
 [[contributes.runConfigTypes]]
 id = "mise-launch"
 label = "Mise Task"
+icon = "icons/mise-light.svg"
+iconDark = "icons/mise.svg"
 web = "web/run-config.html"
 height = 430
 ownsWorkingDirectory = true
@@ -63,7 +66,7 @@ prepareCommand = "prepare-task"
 [[contributes.views]]
 id = "mise"
 title = "Mise"
-icon = "icons/mise.svg"
+icon = "icons/mise-view.svg"
 location = "bottom"
 web = "web/index.html"
 header = "none"
@@ -113,11 +116,13 @@ extensions = ["toml", "sh"]
 
 [[contributes.fileIcons]]
 id = "mise-config"
-icon = "icons/mise.svg"
+icon = "icons/mise-light.svg"
+iconDark = "icons/mise.svg"
 
 [[contributes.fileIcons]]
 id = "mise-task"
-icon = "icons/mise.svg"
+icon = "icons/mise-light.svg"
+iconDark = "icons/mise.svg"
 
 [contributes.settings]
 title = "Mise"
