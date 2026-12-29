@@ -63,6 +63,59 @@ to plugin storage.
 - Optional `project.write` is used only by the explicit legacy target
   migration command. Normal Run, Debug and refresh work without it.
 
+## Environments and task arguments
+
+Choose an environment in the Mise window. The selector suggests names from
+project files such as `mise.test.toml` and `.mise.dev.local.toml`. For ignored
+files or multiple environments, choose **Custom…**, enter a name or a comma-separated
+list, and click **Apply**. The plugin remembers the selection per project and
+refreshes tasks, tools, configuration files, environment variables and optional
+root JDK synchronization.
+
+In **Run → Edit Configurations**, edit a detected task or add **Mise Task** to
+search for another task. Detected configurations keep their task identity.
+The directory can be absolute within the project, project-relative or start with
+`$PROJECT_DIR$/`. Choose one of the following environment settings.
+
+| Selection | Example for task `dev` with project default `test` |
+| --- | --- |
+| Project default | `mise -E test run dev` |
+| A named environment, e.g. `staging` | `mise -E staging run dev` |
+| No explicit environment | `mise run dev` (Mise can still inherit `MISE_ENV`) |
+
+Run and Debug resolve the same selection at launch. Existing configurations
+inherit the project default. **Force execution** and **Skip dependencies** add
+`--force` and `--skip-deps`. The Mise options field accepts `--jobs=N`,
+`--output=prefix|interleave|keep-order|quiet`, `--continue-on-error`, `--skip-tools`,
+`--verbose`, `--quiet`, `--raw` and `--locked`. Use streaming output for Debug.
+The preview shows the equivalent Run command. Debug options are temporary.
+The debugger selector follows automatic detection and task rules, requires
+supported Java injection, or disables debugging for the configuration.
+
+For example, save the following task and click **Run** in the Mise window.
+
+```toml
+[tasks.greet]
+usage = '''
+arg "<audience>" {
+  choices "team" "world"
+}
+flag "--message <message>" default="Hello"
+flag "--verbose"
+'''
+run = 'echo "$usage_message $usage_audience"'
+```
+
+The form reads `mise tasks info <task> --json` on demand. Choose an audience
+and optionally enter a message. Mise supplies omitted defaults. One-off forms
+run in a terminal, keeping their arguments separate from saved configurations.
+To reuse values with Run and Debug, fill in the same fields in the configuration
+editor. Use **Manual arguments** for custom argv or unsupported usage schemas.
+Quotes group arguments with spaces. The editor does not expand shell expressions.
+The plugin masks recognized sensitive options in previews and rejects them in
+saved forms. Arguments may appear in IDE configuration files or process output.
+Keep secrets in the Mise environment.
+
 ## Generated run configurations
 
 On API 1.9+ hosts they are exposed as Launch Configurations; hosts and
@@ -113,8 +166,9 @@ overrides** on **auto**. The toolbar prepares the following launches.
 
 Maven and Gradle tasks must forward trailing arguments and print the JDWP
 listening line. Keep the listener on loopback. Automatic injection skips
-other compound scripts, custom shells, explicit task usage specifications and existing debug
-flags. Java commands with a fixed JDWP listener can use child attachment
+other compound scripts, custom shells and existing debug flags. Direct Java tasks
+can use usage fields. Maven and Gradle wrapper tasks with usage specifications
+skip injection because the task parser may consume the debug option. Java commands with a fixed JDWP listener can use child attachment
 instead. For other wrappers, enable JDWP on the application JVM and set
 **Task debugger overrides** to `java` with **Command contains** set to the
 main class. This selects the process without adding flags. OpenIDEA waits
@@ -141,6 +195,7 @@ file. For Maven builds that need the Mise environment, use a Mise task.
 
 Requirements:
 
+- Node.js 22+ for the web form tests
 - Rust 1.98.1 with `wasm32-wasip2`
 - `mise`
 - the `openidea-plugin` CLI pinned to v0.1.63 for reproducible builds

@@ -14,7 +14,7 @@ pub fn load(project_root: &str, context: &str) -> Result<Option<Snapshot>, Error
     };
     let cached: CachedSnapshot = serde_json::from_str(&value)
         .map_err(|error| Error::Invalid(format!("invalid cached mise snapshot: {error}")))?;
-    if cached.project != project_root {
+    if cached.project != project_root || cached.profile != crate::profile::selected(project_root) {
         return Ok(None);
     }
     if cached.context.is_empty() {
@@ -29,6 +29,7 @@ pub fn load(project_root: &str, context: &str) -> Result<Option<Snapshot>, Error
 
 pub fn save(snapshot: &Snapshot) -> Result<(), Error> {
     let mut cached = CachedSnapshot::from(snapshot);
+    cached.profile = crate::profile::selected(&snapshot.project);
     cached.tasks.truncate(MAX_TASKS.min(2_048));
     cached.tools.truncate(MAX_TOOLS.min(2_048));
     cached.configs.truncate(MAX_CONFIG_FILES);

@@ -181,6 +181,15 @@
       .graph-details { grid-template-columns: 1fr; }
     }
 </style>
+  <link rel="stylesheet" href="parameters.css">
+  <style>
+    .tabs { flex-wrap:wrap; }
+    .profile-picker { display:flex; align-items:center; gap:5px; margin-bottom:4px; }
+    .profile-picker :is(input,select) { width:175px; }
+    dialog { max-height:calc(100vh - 10px); color:var(--openidea-fg); background:var(--openidea-bg); border:1px solid var(--openidea-border); border-radius:8px; width:min(480px,95vw); padding:16px; }
+    dialog::backdrop { background:#0005; }
+    dialog .inline { justify-content:flex-end; }
+  </style>
 </head>
 <body>
   <main class="shell">
@@ -191,6 +200,11 @@
       <button class="tab" data-tab="configuration" type="button">Configuration <span id="config-count"></span></button>
       <button class="tab" data-tab="environment" type="button">Environment <span id="env-count"></span></button>
       <span class="tabs-spacer"></span>
+      <div class="profile-picker">
+        <select id="profile" aria-label="Project environment" title="Project default environment"></select>
+        <input hidden id="custom-profile" aria-label="Custom environment" placeholder="dev or test,local">
+        <button hidden id="apply-profile" class="run">Apply</button>
+      </div>
       <button id="refresh" class="refresh" type="button">Refresh</button>
     </nav>
     <section class="content">
@@ -206,6 +220,18 @@
       <footer id="footer" class="footer">Loading Mise data…</footer>
     </div>
   </main>
+  <dialog id="task-dialog" aria-labelledby="form-title">
+    <form class="parameters" id="task-parameters" autocomplete="off">
+      <strong id="form-title"></strong>
+      <small id="form-hint"></small>
+      <div id="form-fields" class="parameters"></div>
+      <label>Arguments <input id="form-raw"></label>
+      <div role="alert" id="form-error"></div>
+      <output id="form-preview"></output>
+      <div class="inline"><button type="button" id="form-cancel">Cancel</button><button id="form-submit" class="primary">Run</button></div>
+    </form>
+  </dialog>
+  <script src="parameters.js"></script>
   <script>
     (() => {
       "use strict";
@@ -261,6 +287,8 @@
         return {
           op: "snapshot",
           project: text(source.project),
+          profile: text(source.profile),
+          profiles: list(source.profiles || state.profiles),
           context: text(source.context || source.project),
           tasks: list(source.tasks),
           graph: {
@@ -353,6 +381,67 @@
         result.append(head, make("tbody"));
         return result;
       }
+      let formRequest = 0;
+      const dialog = byId("task-dialog");
+      function runTask(name) {
+        const requestId = ++formRequest;
+        byId("footer").textContent = "Checking arguments for " + name + "…";
+        send({op:"taskForm",task:name,requestId});
+      }
+      function taskForm(msg) {
+        if (msg.requestId !== formRequest) return;
+        if (msg.error) {byId("footer").textContent = msg.error; return;}
+        if (msg.context !== state.context || msg.profile !== state.profile) {
+          byId("footer").textContent = "Mise context changed. Refresh before running.";
+          return;
+        }
+        const run = args => send({op:"runTask",task:msg.task,context:msg.context,
+          profile:msg.profile,oneOff:!!(msg.fields?.length || msg.warning),args});
+        if (!msg.fields?.length && !msg.warning) {run([]); return;}
+        byId("form-title").textContent = "Run in terminal · " + msg.task;
+        byId("form-hint").textContent = msg.warning || "Required fields are marked *. Omitted values use Mise defaults.";
+        const raw = byId("form-raw"), preview = byId("form-preview");
+        raw.value = "";
+        raw.parentElement.hidden = !!msg.fields?.length;
+        const read = MiseForm.parameters(byId("form-fields"),msg.fields || [],[],() => update());
+        function update() {
+          try {
+            const args = MiseForm.validate(raw.parentElement.hidden ? read() : MiseForm.words(raw.value),false);
+            preview.textContent = MiseForm.preview(msg.profile, msg.context === state.project ? "" : msg.context, [],msg.task,args);
+            byId("form-error").textContent = "";
+            byId("form-submit").disabled = false;
+            return args;
+          } catch(e) {
+            byId("form-error").textContent = e.message;
+            preview.textContent = "";
+            byId("form-submit").disabled = true;
+          }
+        }
+        raw.oninput = update;
+        dialog.onclose = () => {
+          byId("form-fields").replaceChildren();
+          raw.value = preview.textContent = "";
+          byId("task-parameters").onsubmit = raw.oninput = null;
+          byId("footer").textContent = "Mise · " + state.context;
+        };
+        byId("task-parameters").onsubmit = event => {
+          event.preventDefault();
+          const args = update();
+          if (args) { dialog.close(); run(args); }
+        };
+        update();
+        dialog.showModal();
+        dialog.scrollTop = 0;
+      }
+      function setProfile() {
+        if (state.loading) {byId("profile").value = state.profile; return;}
+        try {
+          const profile = MiseForm.selected(byId("profile"),byId("custom-profile"));
+          state.loading = true;
+          send({op:"setProfile",profile,requestId:++latestRequestId});
+          byId("footer").textContent = "Loading environment…";
+        } catch(e) {byId("footer").textContent=e.message;}
+      }
       function renderTasks() {
         const host = byId("tasks");
         host.replaceChildren();
@@ -376,7 +465,7 @@
           const action = make("td", "task-actions");
           const button = make("button", "run", "Run");
           button.type = "button";
-          button.addEventListener("click", () => send({op: "runTask", task: task.name}));
+          button.addEventListener("click", () => runTask(task.name));
           action.append(button);
           row.append(
             name,
@@ -483,7 +572,7 @@
           );
           run.addEventListener("click", event => {
             event.stopPropagation();
-            send({op: "runTask", task: node.name});
+            runTask(node.name);
           });
           group.append(run);
         }
@@ -525,7 +614,7 @@
 
         const run = make("button", "run", "Run task");
         run.type = "button";
-        run.addEventListener("click", () => send({op: "runTask", task: node.name}));
+        run.addEventListener("click", () => runTask(node.name));
         details.append(summary, relations, run);
         host.append(details);
       }
@@ -841,11 +930,17 @@
           next = JSON.parse(message);
           if (next.sessionId != null && next.sessionId !== sessionId) return;
           if (next.sessionId == null && (!state.project || text(next.project) !== state.project)) return;
+          if (next.op === "taskForm") {taskForm(next); return;}
           const responseRequestId = Number(next.requestId || 0);
           if (responseRequestId && responseRequestId < latestRequestId) return;
           if (next.op === "snapshot") {
             if (state.project !== text(next.project) || !next.trustRequired) trustDismissed = false;
+            const reset = state.profile !== next.profile || state.project !== next.project || byId("profile").value !== "?";
             state = normalizeState(next);
+            if (reset) {
+              MiseForm.profiles(byId("profile"),byId("custom-profile"),state.profiles,state.profile);
+              byId("apply-profile").hidden = true;
+            }
             render();
             setTab(activeTab);
           } else if (next.op === "environmentValue") {
@@ -866,6 +961,8 @@
               byId("footer").textContent = "Mise configuration has unsaved changes";
             }
           } else if (next.op === "error") {
+            MiseForm.profiles(byId("profile"),byId("custom-profile"),state.profiles,state.profile);
+            byId("apply-profile").hidden = true;
             const errors = [...(state.errors || []), text(next.message)];
             state = {...state, loading: false, errors};
             render();
@@ -885,6 +982,15 @@
           document.querySelectorAll(".tab").forEach(button =>
             button.addEventListener("click", () => setTab(button.dataset.tab))
           );
+          byId("form-cancel").onclick = () => dialog.close();
+          byId("profile").onchange = () => {
+            const custom = byId("profile").value === "?";
+            byId("custom-profile").hidden = byId("apply-profile").hidden = !custom;
+            if (custom) byId("custom-profile").focus();
+            else setProfile();
+          };
+          byId("custom-profile").onkeydown = e => {if(e.key==="Enter") setProfile();};
+          byId("apply-profile").onclick = setProfile;
           byId("search").addEventListener("input", renderTasks);
           byId("refresh").addEventListener("click", () => {
             requestSnapshot("refresh", true);

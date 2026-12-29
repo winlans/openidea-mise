@@ -3,24 +3,26 @@
 ## Project
 
 - This is an independent Rust port of Mise integration for OpenIDEA (`winlans.mise`).
-- Current line: `0.2.0`; OpenIDEA Plugin API `1.26`; CLI/SDK `v0.1.63`; runtime target `wasm32-wasip2`; Rust edition 2024, minimum Rust 1.98.
+- Current line: `0.3.0`; OpenIDEA Plugin API `1.26`; CLI/SDK `v0.1.63`; runtime target `wasm32-wasip2`; Rust edition 2024, minimum Rust 1.98.
 - User-facing behavior is in `README.md`; release operations in `docs/releasing.md`; `CHANGELOG.md` is historical and intentionally brief.
 
 ## Architecture
 
 - `src/lib.rs`: plugin entry point, host lifecycle, tool-window message bridge,
   snapshots, Run/Launch Configurations, legacy target migration, file icons.
-- `src/mise.rs`: the only Mise process client (`tasks ls`, `ls`, `env`, `config ls`,
+- `src/mise.rs`: the only Mise process client (`tasks ls`, `tasks info`, `ls`, `env`, `config ls`,
   and trust); always passes argv and uses `mise -C <context>` when needed.
 - `src/model.rs`: bounded JSON parsing, snapshot/view serialization, redaction flags,
   stable task IDs, and task debugger inference.
-- `src/state.rs`: project/context-keyed persistent cache; task/tool/config metadata only.
+- `src/profile.rs`, `src/task_form.rs`, `src/launch.rs`: profile selection, usage fields and transient Run/Debug preparation.
+- `src/state.rs`: project/context/profile-aware persistent cache; task/tool/config metadata only.
   Environment values are never cached.
 - `src/graph.rs`: dependency, `depends_post`, `wait_for`, missing-task, and cycle graph.
 - `src/toml_support.rs`: TOML and Mise File Task completion, navigation, hover,
   diagnostics, semantic tokens, indexing/rename, injections, and Run gutter actions.
 - `web/index.html`: static Mise tool window; it communicates with Wasm through the
   OpenIDEA message bridge and exposes Run, not a generic Debug button.
+- `web/run-config.html` and `web/run-config.js` edit configurations. Both views share `web/parameters.js`.
 - `plugin.toml`, `settings.schema.json`, `icons/`: manifest, capabilities/contributions,
   settings, and the official Mise icon; `scripts/` owns version checks and packaging.
 

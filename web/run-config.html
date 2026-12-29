@@ -2,30 +2,32 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>Mise Task</title>
+<link rel="stylesheet" href="parameters.css">
 <style>
-  :root { color-scheme: light dark; font: 13px system-ui; }
-  body { margin: 8px; }
-  label { display: flex; align-items: center; gap: 12px; }
-  input { flex: 1; min-width: 0; font: 13px monospace; padding: 5px 8px; }
-  p { line-height: 1.5; opacity: .8; }
+  :root { color-scheme:light dark; font:13px var(--openidea-font-ui,system-ui); color:var(--openidea-fg); }
+  body { margin:6px; overflow-x:hidden; }
+  main { padding-right:6px; }
+  #fields:not(:empty) { border-left:2px solid var(--openidea-accent); padding-left:8px; }
 </style>
-<label>Task <input id="task" autocomplete="off" placeholder="dev"></label>
-<p>Use Local machine for Debug. OpenIDEA adds debug options at launch for supported Java tasks.</p>
-<script>
-  const api = window.openidea.runConfig;
-  const task = document.getElementById("task");
-  let args = [];
-  function show(config) {
-    args = config.args;
-    task.readOnly = config.kind === "plugin";
-    if (document.activeElement !== task) task.value = args[1] || "";
-  }
-  api.onChange(show);
-  api.get().then(show);
-  task.oninput = () => {
-    const name = task.value.trim();
-    api.setErrors(!name || name.startsWith("-") ? {task: "Enter a Mise task name"} : {});
-    if (name && !name.startsWith("-")) api.patch({args: ["run", name, ...args.slice(2)]});
-  };
-</script>
+<main class="parameters">
+  <label>Task <input id="task" list="tasks" autocomplete="off" placeholder="dev"></label>
+  <datalist id="tasks"></datalist>
+  <label>Environment <span><select id="env"></select><input hidden id="custom" placeholder="dev or test,local"></span></label>
+  <label>Working directory <input id="cwd" placeholder="$PROJECT_DIR$"></label>
+  <label>Debugger <select id="debugger"><option value="auto">Auto · use task rules</option><option value="java">Java · require JDWP injection</option><option value="disabled">Disabled</option></select></label>
+  <div class="inline">
+    <label><input type="checkbox" id="force">Force execution</label>
+    <label><input type="checkbox" id="skip">Skip dependencies</label>
+    <label id="manualLabel" hidden><input type="checkbox" id="manual">Manual arguments</label>
+  </div>
+  <label>Mise options <input id="options" autocomplete="off" placeholder="--jobs=4 --verbose" title="--jobs=N, --output=prefix|interleave|keep-order, --verbose, --quiet, --skip-tools, --continue-on-error, --raw, --locked"></label>
+  <div class="parameters" id="fields"></div>
+  <label id="rawLabel">Task arguments <input id="raw" autocomplete="off" placeholder='--port 8080 "two words"'></label>
+  <small id="hint"></small>
+  <div role="alert" id="error"></div>
+  <div class="path"><output id="preview"></output><button id="copy" type="button">Copy</button></div>
+  <small>Run preview · Debug adds temporary options. Arguments are saved in plain text. Keep secrets in Mise.</small>
+</main>
+<script src="parameters.js"></script>
+<script src="run-config.js"></script>
 </html>

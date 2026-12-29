@@ -2,6 +2,7 @@ use crate::model::{
     EnvironmentValue, MiseConfigFile, MiseTask, MiseTool, parse_config_files, parse_environment,
     parse_tasks, parse_tools,
 };
+use crate::profile;
 use openidea_plugin::{Error, Project};
 
 const PROGRAM: &str = "mise";
@@ -38,7 +39,12 @@ pub fn requires_trust(error: &str) -> bool {
 
 fn run(project: &Project, context: &str, args: &[&str]) -> Result<String, String> {
     let root = project.root().map_err(friendly_error)?;
-    let mut command_args = Vec::with_capacity(args.len() + 2);
+    query(project, context, &profile::selected(&root), args)
+}
+
+pub fn query(project: &Project, context: &str, env: &str, args: &[&str]) -> Result<String, String> {
+    let root = project.root().map_err(friendly_error)?;
+    let mut command_args = profile::prefix(env);
     if normalize_path(context) != normalize_path(&root) {
         command_args.push("-C".into());
         command_args.push(context.into());

@@ -44,6 +44,9 @@ jobs:
       - name: Test release scripts
         run: python3 -m unittest discover -s scripts -p "test_*.py"
 
+      - name: Test task forms
+        run: node --test scripts/test_forms.cjs
+
       - name: Build WASI component
         run: cargo build --locked --release --target wasm32-wasip2
 

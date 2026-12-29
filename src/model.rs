@@ -33,6 +33,8 @@ pub struct MiseTask {
     /// Explicit task options can consume appended arguments or replace the IDE agent.
     #[serde(skip)]
     pub custom_launch: bool,
+    #[serde(skip)]
+    pub has_usage: bool,
     /// The source file of a file task, when Mise reports one. Like `run`, this
     /// is intentionally excluded from serialized snapshots.
     #[serde(default, skip_serializing)]
@@ -91,6 +93,8 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedSnapshot {
+    #[serde(default)]
+    pub profile: String,
     pub project: String,
     #[serde(default)]
     pub context: String,
@@ -105,6 +109,7 @@ pub struct CachedSnapshot {
 impl From<&Snapshot> for CachedSnapshot {
     fn from(value: &Snapshot) -> Self {
         Self {
+            profile: String::new(),
             project: value.project.clone(),
             context: value.context.clone(),
             tasks: value.tasks.clone(),
@@ -192,11 +197,11 @@ pub fn parse_tasks(text: &str) -> Result<Vec<MiseTask>, String> {
             dir: string_field(row, "dir").unwrap_or_default(),
             hidden: row.get("hide").and_then(Value::as_bool).unwrap_or(false),
             run,
+            has_usage: row
+                .get("usage")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
             custom_launch: row.get("shell").is_some_and(|s| !s.is_null())
-                || row
-                    .get("usage")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
                 || row.get("env").and_then(Value::as_array).is_some_and(|env| {
                     env.iter().filter_map(Value::as_str).any(|entry| {
                         entry.starts_with("JAVA_TOOL_OPTIONS=") || entry.contains("jdwp")

@@ -1,0 +1,18 @@
+.parameters { display:grid; gap:8px; min-width:0; font:inherit; }
+.parameters label { display:grid; grid-template-columns:minmax(96px, 26%) minmax(0, 1fr); align-items:center; gap:10px; overflow-wrap:anywhere; }
+.parameters :is(input,select,button), .profile-picker :is(select,input) {
+  font:inherit; min-width:0; width:100%; padding:5px 7px; border-radius:5px;
+  color:var(--openidea-fg); background:var(--openidea-bg-input);
+  border:1px solid var(--openidea-border);
+}
+.parameters input[type=checkbox] { width:auto; justify-self:start; }
+.parameters .inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.parameters .inline label {display:flex; gap:4px;}
+.parameters button { width:auto; cursor:pointer; }
+.parameters .primary {background:var(--openidea-accent); color:white;}
+.parameters output { display:block; padding:8px; font:12px var(--openidea-font-mono,monospace); overflow-wrap:anywhere; background:var(--openidea-bg-elevated); border-radius:5px; user-select:text; }
+.parameters small { color:var(--openidea-fg-muted); }
+.parameters [role=alert] { color:var(--openidea-error,#da5353); }
+.parameters :empty:is(small,div,output), .parameters [hidden], .profile-picker [hidden] { display:none; }
+.parameters .path { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px; align-items:center; }
+.parameters input,.parameters select,.parameters button { box-sizing:border-box; }

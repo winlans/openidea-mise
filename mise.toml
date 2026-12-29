@@ -36,6 +36,10 @@ run = "cargo test --locked"
 description = "Run release and registry script tests"
 run = "python3 -m unittest discover -s scripts -p 'test_*.py'"
 
+[tasks.test-forms]
+description = "Test the shared task form and argument handling"
+run = "node --test scripts/test_forms.cjs"
+
 [tasks.build]
 description = "Build the release Wasm component with the OpenIDEA CLI"
 depends = ["setup", "versions"]
@@ -48,7 +52,7 @@ run = ".tools/openidea-plugin check ."
 
 [tasks.check]
 description = "Run all source, test, build, and plugin validation checks"
-depends = ["fmt", "clippy", "test", "test-release-scripts", "plugin-check"]
+depends = ["fmt", "clippy", "test", "test-release-scripts", "test-forms", "plugin-check"]
 
 [tasks."package-local"]
 alias = ["package", "local-package"]

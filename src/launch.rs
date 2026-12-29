@@ -1,6 +1,8 @@
 //! OpenIDEA calls this only for a toolbar launch, before it starts the process.
 //! Patches are transient. Keep the configured program, environment and task intact.
-use crate::{OpenideaMise, command_basename, mise, model::MiseTask, same_path, validate_task_name};
+use crate::{
+    OpenideaMise, command_basename, mise, model::MiseTask, profile, same_path, validate_task_name,
+};
 use openidea_plugin::{Error, Invocation};
 use serde_json::{Value, json};
 
@@ -14,7 +16,7 @@ const JAVA_SHELL: &str = r#"bash -ec 'case "$1" in "java "*) java() { command ja
 pub fn prepare(ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
     let request: Value = serde_json::from_str(arg.unwrap_or_default())
         .map_err(|_| Error::Invalid("Missing Mise launch configuration".into()))?;
-    if request["mode"] != "debug" || request["command"] != "mise" {
+    if request["command"] != "mise" {
         return Ok(None);
     }
     let Some(args) = request["args"].as_array() else {
@@ -23,54 +25,128 @@ pub fn prepare(ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Er
     let [run, Value::String(name), extra @ ..] = args.as_slice() else {
         return Ok(None);
     };
-    if run != "run" || name.starts_with('-') || extra.iter().any(|arg| arg == ":::") {
+    if run != "run" || name.starts_with('-') {
         return Ok(None);
     }
     validate_task_name(name)?;
-    // Explicit overrides and existing attach configurations own their debugger.
-    if request["params"]["debugAttach"].is_string()
-        || request["debugAdapter"]
-            .as_str()
-            .is_some_and(|adapter| !adapter.is_empty() && adapter != "java-debug")
-    {
-        return Ok(None);
-    }
     let (project, root) = OpenideaMise::root(ctx)?;
-    if request["cwd"]
+    let params = &request["params"];
+    let env = params["miseProfile"]
         .as_str()
-        .is_some_and(|cwd| !cwd.is_empty() && !same_path(cwd, &root))
-    {
-        return Ok(None);
-    }
-    if crate::debug_task_rules()
-        .iter()
-        .rev()
-        .find(|r| r.task == *name)
-        .is_some_and(|rule| rule.debugger != "auto")
-    {
-        return Ok(None);
-    }
-    // The persistent cache deliberately omits scripts. Check the current task,
-    // including after edits, rather than guessing from a task name.
-    let tasks = mise::tasks(&project, &root).map_err(Error::Failed)?;
-    let Some(task) = tasks.iter().find(|task| task.name == *name) else {
-        return Ok(None);
+        .map(|name| {
+            if name == "@none" {
+                String::new()
+            } else {
+                name.to_owned()
+            }
+        })
+        .unwrap_or_else(|| profile::selected(&root));
+    profile::validate(&env)?;
+    let options: Vec<String> = match params["miseOptions"].as_str() {
+        None => vec![],
+        Some(raw) => {
+            serde_json::from_str(raw).map_err(|_| Error::Invalid("Invalid Mise options".into()))?
+        }
     };
-    let mut patch = debug_patch(task, args);
-    if request["debugAdapter"] == "java-debug" {
-        // The IDE would otherwise add JAVA_TOOL_OPTIONS to a saved plugin
-        // configuration, which its plugin process validator rejects.
-        let Some(patch) = patch.as_mut() else {
-            return Err(Error::Invalid("Cannot safely prepare this Java task. Use a simple java command or an explicit JDWP task with the Java child debugger.".into()));
-        };
-        patch["debugAdapter"] = Value::Null;
-    }
-    if patch.as_ref().is_some_and(|p| p["args"][1] == "--shell") && !root.starts_with('/') {
+    validate_options(&options)?;
+    if request["mode"] == "debug" && options.iter().any(|s| s == "--output=keep-order") {
         return Err(Error::Invalid(
-            "Automatic Java task debugging requires Bash on a Unix host.".into(),
+            "Use streaming output for Debug so the IDE can read the JDWP port.".into(),
         ));
     }
-    Ok(patch.map(|patch| patch.to_string()))
+    let cwd = request["cwd"].as_str().unwrap_or("");
+    let dir = profile::directory(&root, cwd)?;
+    let mut patch = json!({});
+    if !cwd.is_empty() && !same_path(cwd, &dir) {
+        patch["cwd"] = json!(dir)
+    }
+    let debugger = params["miseDebugger"].as_str().unwrap_or("auto");
+    if request["mode"] == "debug" {
+        if debugger == "disabled" {
+            return Err(Error::Invalid(
+                "Debug is disabled for this configuration".into(),
+            ));
+        }
+        let automatic = debugger == "auto"
+            && !params["debugAttach"].is_string()
+            && request["debugAdapter"]
+                .as_str()
+                .is_none_or(|s| s.is_empty() || s == "java-debug")
+            && !crate::debug_task_rules()
+                .iter()
+                .rev()
+                .find(|r| r.task == *name)
+                .is_some_and(|r| r.debugger != "auto");
+        if (automatic || debugger == "java") && !extra.iter().any(|a| a == ":::") {
+            let text = mise::query(&project, &dir, &env, &["tasks", "ls", "--json"])
+                .map_err(Error::Failed)?;
+            let tasks = crate::model::parse_tasks(&text).map_err(Error::Failed)?;
+            let prepared = tasks
+                .iter()
+                .find(|t| t.name == *name)
+                .and_then(|t| debug_patch(t, args));
+            if let Some(debug) = prepared {
+                if debug["args"][1] == "--shell" && !root.starts_with('/') {
+                    return Err(Error::Invalid(
+                        "Automatic Java task debugging requires Bash on a Unix host.".into(),
+                    ));
+                }
+                patch["args"] = debug["args"].clone();
+                patch["javaDebug"] = debug["javaDebug"].clone();
+                if request["debugAdapter"].is_string() {
+                    patch["debugAdapter"] = Value::Null
+                }
+                if params["debugAttach"].is_string() {
+                    patch["params"] = json!({"debugAttach":null})
+                }
+            } else if debugger == "java" || request["debugAdapter"] == "java-debug" {
+                return Err(Error::Invalid("Cannot safely inject JDWP for this task. Check the working directory, environment and Java command.".into()));
+            }
+        }
+    }
+    if !env.is_empty() || !options.is_empty() {
+        let mut launch = patch["args"].as_array().unwrap_or(args).clone();
+        launch.splice(1..1, options.into_iter().map(Value::String));
+        launch.splice(0..0, profile::prefix(&env).into_iter().map(Value::String));
+        if launch.len() > 256 {
+            return Err(Error::Invalid("Too many Mise arguments".into()));
+        }
+        patch["args"] = Value::Array(launch);
+    }
+    Ok((patch != json!({})).then(|| patch.to_string()))
+}
+
+// Keep options before the task. Do not allow another context, shell or task.
+fn validate_options(options: &[String]) -> Result<(), Error> {
+    for opt in options {
+        if !matches!(
+            opt.as_str(),
+            "--force"
+                | "--skip-deps"
+                | "--skip-tools"
+                | "--continue-on-error"
+                | "--verbose"
+                | "--quiet"
+                | "--raw"
+                | "--locked"
+        ) && !opt
+            .strip_prefix("--jobs=")
+            .and_then(|v| v.parse::<u16>().ok())
+            .is_some_and(|n| n > 0)
+            && !matches!(
+                opt.as_str(),
+                "--output=prefix"
+                    | "--output=interleave"
+                    | "--output=keep-order"
+                    | "--output=quiet"
+            )
+        {
+            return Err(Error::Invalid(
+                "Unsupported Mise run option. Use the options shown in the editor.".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn debug_patch(task: &MiseTask, args: &[Value]) -> Option<Value> {
@@ -90,6 +166,7 @@ fn debug_patch(task: &MiseTask, args: &[Value]) -> Option<Value> {
     }
     if !task.file.is_empty()
         || task.custom_launch
+        || (task.has_usage && !command.starts_with("java "))
         || command.contains('#')
         || command.contains(['\n', '\r', ';', '|', '&', '`', '>', '<'])
         || command.contains("$(")
@@ -277,6 +354,74 @@ mod tests {
         .unwrap()
         {
             assert!(debug_patch(&task, &[json!("run"), json!(task.name)]).is_none());
+        }
+    }
+    #[test]
+    fn both_modes_share_options_argv_profile_and_cwd() {
+        let host =
+            MockHost::install().with_capabilities(&["storage", "project.read", "process:mise"]);
+        host.set_project_root(Some("/p"));
+        profile::set("/p", "dev").unwrap();
+        host.on_process("mise", |args, _| {
+            assert_eq!(
+                args,
+                ["-E", "test", "-C", "/p/api", "tasks", "ls", "--json"]
+            );
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout:
+                    r#"[{"name":"serve","usage":"arg <name>","run":["java Demo $usage_name"]}]"#
+                        .into(),
+                stderr: String::new(),
+            })
+        });
+        let mut req = json!({"mode":"run","command":"mise","args":["run","serve","one two"],"cwd":"api","params":{"miseOptions":"[\"--force\",\"--skip-deps\"]"}});
+        let resolve = |req: &Value| -> Value {
+            serde_json::from_str(
+                &prepare(&host.invocation(), Some(&req.to_string()))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            resolve(&req)["args"],
+            json!([
+                "-E",
+                "dev",
+                "run",
+                "--force",
+                "--skip-deps",
+                "serve",
+                "one two"
+            ])
+        );
+        req["params"]["miseProfile"] = json!("@none");
+        assert_eq!(resolve(&req)["args"][0], "run");
+        req["params"]["miseProfile"] = json!("test");
+        req["mode"] = json!("debug");
+        let debug = resolve(&req);
+        assert_eq!(
+            debug["args"],
+            json!([
+                "-E",
+                "test",
+                "run",
+                "--force",
+                "--skip-deps",
+                "--shell",
+                JAVA_SHELL,
+                "serve",
+                "one two"
+            ])
+        );
+        assert_eq!(debug["cwd"], "/p/api");
+        assert_eq!(debug["javaDebug"]["host"], "127.0.0.1");
+        req["params"]["miseDebugger"] = json!("disabled");
+        assert!(prepare(&host.invocation(), Some(&req.to_string())).is_err());
+        assert_eq!(profile::selected("/p"), "dev");
+        for opt in ["--shell", "--cd=/tmp", "--env=prod", "another", "--jobs=0"] {
+            assert!(validate_options(&[opt.into()]).is_err());
         }
     }
 }

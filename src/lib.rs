@@ -4,7 +4,9 @@ mod launch;
 mod migration;
 mod mise;
 mod model;
+mod profile;
 mod state;
+mod task_form;
 mod toml_support;
 
 use crate::model::{MiseTask, Snapshot, task_configuration_id};
@@ -183,16 +185,18 @@ impl OpenideaMise {
         session_id: Option<&str>,
         request_id: Option<u64>,
     ) -> Result<(), Error> {
-        let (_, root, context) = Self::root_and_context(ctx)?;
+        let (project, root, context) = Self::root_and_context(ctx)?;
         let snapshot = if refresh {
             self.refresh(ctx)?
         } else {
             self.snapshot(&root, &context)
         };
-        host::post_view_message(
-            VIEW,
-            &snapshot_message(&snapshot, session_id, request_id).to_string(),
-        )
+        let mut message = snapshot_message(&snapshot, session_id, request_id);
+        message["profile"] = json!(profile::selected(&root));
+        if refresh {
+            message["profiles"] = json!(profile::choices(&project, &context));
+        }
+        host::post_view_message(VIEW, &message.to_string())
     }
 
     fn trust_configuration(
@@ -212,10 +216,20 @@ impl OpenideaMise {
         task_name: Option<&str>,
     ) -> Result<Option<String>, Error> {
         let (_, root, context) = Self::root_and_context(ctx)?;
+        self.run_with_args(&root, &context, task_name, &[])
+    }
+
+    fn run_with_args(
+        &mut self,
+        root: &str,
+        context: &str,
+        task_name: Option<&str>,
+        extra: &[String],
+    ) -> Result<Option<String>, Error> {
         let task_name = match task_name {
             Some(name) => validate_task_name(name)?.to_owned(),
             None => {
-                let snapshot = self.snapshot(&root, &context);
+                let snapshot = self.snapshot(root, context);
                 let items: Vec<_> = snapshot
                     .tasks
                     .iter()
@@ -236,16 +250,22 @@ impl OpenideaMise {
                 validate_task_name(name)?.to_owned()
             }
         };
-        if same_path(&root, &context) {
+        if same_path(root, context) {
             let configuration = task_configuration_id(&task_name);
-            match host::start_run(&configuration, &[], false) {
+            match host::start_run(&configuration, extra, false) {
                 Ok(operation) => return Ok(Some(operation)),
                 Err(run_error) => {
-                    return self.open_task_terminal(&task_name, &root, &context, Some(&run_error));
+                    return self.open_task_terminal(
+                        &task_name,
+                        root,
+                        context,
+                        extra,
+                        Some(&run_error),
+                    );
                 }
             }
         }
-        self.open_task_terminal(&task_name, &root, &context, None)
+        self.open_task_terminal(&task_name, root, context, extra, None)
     }
 
     fn open_task_terminal(
@@ -253,13 +273,15 @@ impl OpenideaMise {
         task_name: &str,
         root: &str,
         context: &str,
+        extra: &[String],
         run_error: Option<&Error>,
     ) -> Result<Option<String>, Error> {
-        let mut args = Vec::new();
+        let mut args = profile::prefix(&profile::selected(root));
         if !same_path(root, context) {
             args.extend(["-C".into(), context.into()]);
         }
         args.extend(["run".into(), task_name.into()]);
+        args.extend_from_slice(extra);
         host::open_terminal(&format!("Mise: {task_name}"), "mise", &args).map_err(
             |terminal_error| {
                 Error::Failed(match run_error {
@@ -275,7 +297,7 @@ impl OpenideaMise {
         host::notify(
             NotificationLevel::Info,
             "Mise task opened in terminal",
-            &if same_path(root, context) {
+            &if run_error.is_some() {
                 format!(
                     "The Run configuration was unavailable, so `{task_name}` was started in a terminal."
                 )
@@ -301,7 +323,7 @@ impl OpenideaMise {
         let Ok((_, root)) = Self::root(ctx) else {
             return;
         };
-        let prefix = format!("{}\0", normalize_path(&root));
+        let prefix = format!("{}\0", comparable_path(&root));
         self.snapshots.retain(|key, _| !key.starts_with(&prefix));
     }
 
@@ -464,7 +486,7 @@ impl Views for OpenideaMise {
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
-        if view != VIEW {
+        if view != VIEW && view != task_form::VIEW {
             return Err(Error::NotFound(view.into()));
         }
         match event {
@@ -474,7 +496,25 @@ impl Views for OpenideaMise {
                 };
                 let session_id = message_session_id(&value);
                 let request_id = message_request_id(&value);
+                if view == task_form::VIEW
+                    || matches!(value["op"].as_str(), Some("taskForm" | "pickPath"))
+                {
+                    return task_form::reply(ctx, view, &value);
+                }
                 match value.get("op").and_then(Value::as_str) {
+                    Some("setProfile") => {
+                        let result = (|| {
+                            let (project, root) = Self::root(ctx)?;
+                            let name = value["profile"]
+                                .as_str()
+                                .ok_or_else(|| Error::Invalid("Missing environment".into()))?;
+                            profile::set(&root, name)?;
+                            self.invalidate(ctx);
+                            let _ = host::refresh_run_configurations(Some(&project));
+                            self.post_snapshot(ctx, true, session_id, request_id)
+                        })();
+                        result.or_else(|e| post_error(&e.to_string(), session_id, request_id))
+                    }
                     Some(operation @ ("ready" | "refresh" | "sync")) => {
                         let refresh = operation != "sync";
                         match self.post_snapshot(ctx, refresh, session_id, request_id) {
@@ -488,7 +528,28 @@ impl Views for OpenideaMise {
                     },
                     Some("runTask") => {
                         let name = value.get("task").and_then(Value::as_str);
-                        match self.run_task(ctx, name) {
+                        let result = (|| {
+                            let (_, root, context) = Self::root_and_context(ctx)?;
+                            if value.get("context").is_some_and(|c| c != &context)
+                                || value
+                                    .get("profile")
+                                    .is_some_and(|p| p != &profile::selected(&root))
+                            {
+                                return Err(Error::Invalid(
+                                    "Mise context changed. Refresh before running.".into(),
+                                ));
+                            }
+                            let args = task_form::arguments(&value["args"])?;
+                            // start_run appends to any saved override. A one-off form
+                            // must run exactly the argv and profile being previewed.
+                            if value["oneOff"] == true {
+                                let name = validate_task_name(name.unwrap_or_default())?;
+                                self.open_task_terminal(name, &root, &context, &args, None)
+                            } else {
+                                self.run_with_args(&root, &context, name, &args)
+                            }
+                        })();
+                        match result {
                             Ok(_) => post_message(
                                 json!({
                                     "op":"runStarted",
@@ -807,7 +868,12 @@ fn apply_debug_task_rules(tasks: &mut [MiseTask]) {
 }
 
 fn snapshot_key(root: &str, context: &str) -> String {
-    format!("{}\0{}", comparable_path(root), comparable_path(context))
+    format!(
+        "{}\0{}\0{}",
+        comparable_path(root),
+        comparable_path(context),
+        profile::selected(root)
+    )
 }
 
 fn context_directory(root: &str, path: &str) -> String {
@@ -1026,6 +1092,8 @@ fn notify_run_error(task: Option<&str>, error: &Error) {
 
 fn validate_task_name(name: &str) -> Result<&str, Error> {
     if name.is_empty()
+        || name.starts_with('-')
+        || name == ":::"
         || name.len() > 256
         || name
             .chars()
@@ -1555,6 +1623,47 @@ mod tests {
 
         assert!(error.to_string().contains("could not run mise task build"));
         assert_eq!(host.notifications()[0].title, "Could not run Mise task");
+    }
+
+    #[test]
+    fn switching_profile_refreshes_every_section_and_guards_one_off_runs() {
+        let host = host_with_mise();
+        host.on_process("mise", |args, _| {
+            assert_eq!(&args[..2], ["-E", "test"]);
+            let stdout = match args[2].as_str() {
+                "tasks" => r#"[{"name":"deploy"}]"#,
+                "env" => r#"{"DEMO":"test"}"#,
+                "ls" => "{}",
+                "config" => "[]",
+                _ => panic!("unexpected query"),
+            };
+            Ok(ProcessOutput {
+                status: Some(0),
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        });
+        let mut plugin = OpenideaMise::default();
+        let mut send = |v: Value| {
+            plugin
+                .handle(VIEW, ViewEvent::Message(v.to_string()), &host.invocation())
+                .unwrap()
+        };
+        send(json!({"op":"setProfile","profile":"test","sessionId":"window","requestId":4}));
+        let snapshot: Value = serde_json::from_str(&host.view_messages()[0].1).unwrap();
+        assert_eq!(snapshot["profile"], "test");
+        assert_eq!(snapshot["environment"][0]["value"], "test");
+        assert_eq!(snapshot["tasks"][0]["name"], "deploy");
+        let mut message = json!({"op":"runTask","task":"deploy","context":"/project","profile":"dev","oneOff":true,"args":["a b","--dry-run"]});
+        send(message.clone());
+        assert!(host.terminals().is_empty());
+        message["profile"] = json!("test");
+        send(message);
+        assert_eq!(
+            host.terminals()[0].args,
+            ["-E", "test", "run", "deploy", "a b", "--dry-run"]
+        );
+        assert!(host.configuration_runs().is_empty());
     }
 
     #[test]
