@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/winlans/openidea-mise/compare/v0.2.0...v0.3.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* Requires OpenIDEA Plugin API 1.26 (v0.1.63). The Mise Run Target has been removed. Use Mise: Migrate Legacy Targets to Local Machine to update saved project selections.
+
+### Features
+
+* run and debug the same Mise task and sync the module JDK ([55d68fe](https://github.com/winlans/openidea-mise/commit/55d68fe4adf2ab2e50ce3cf80e2beea2d93e2ef4))
+
 ## [0.2.0](https://github.com/winlans/openidea-mise/compare/v0.1.1...v0.2.0) (2026-11-18)
 
 * add compatible Run/Launch Configuration exports with task debugger metadata
