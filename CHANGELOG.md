@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.1](https://github.com/winlans/openidea-mise/compare/v0.3.0...v0.3.1) (2026-12-29)
+
+
+### Features
+
+* add Mise environment selection and task argument forms for Run and Debug ([5ef1330](https://github.com/winlans/openidea-mise/commit/5ef1330f2673ba2d2328a450e1fc8b8f8180237e))
+* add Mise tool management, project diagnostics and module launches ([4c776cc](https://github.com/winlans/openidea-mise/commit/4c776cc8317f498fa8b01cfd24f77eaf262cbe9f))
+
+
+### Miscellaneous Chores
+
+* prepare Mise 0.3.1 release notes ([9e836da](https://github.com/winlans/openidea-mise/commit/9e836da386fc323c88c579a81caf78d4550f8898))
+
 ## [0.3.0](https://github.com/winlans/openidea-mise/compare/v0.2.0...v0.3.0) (2026-12-29)
 
 
